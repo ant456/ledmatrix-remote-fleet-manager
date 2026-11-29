@@ -1,0 +1,160 @@
+"""LEDMatrix Remote Fleet Manager (M5, first pass).
+
+A small local control page for the gift devices: online status (via the
+relay's /status/<id>), remote brightness and firmware-update actions (via
+the relay's "ctl" role -- same protocol relay-worker/push_ota.py and
+set_brightness.py use from the command line), and a link out to each
+device's own LEDMatrix instance for full plugin/content configuration
+(deliberately not reimplemented here -- see the project plan).
+
+Run: python app.py  (serves http://localhost:5050)
+"""
+import asyncio
+import json
+import os
+import tempfile
+from pathlib import Path
+
+import requests
+import websockets
+from flask import Flask, redirect, render_template_string, request, url_for
+
+app = Flask(__name__)
+DEVICES_PATH = Path(__file__).resolve().parent / "devices.json"
+
+
+def load_devices() -> list:
+    return json.loads(DEVICES_PATH.read_text())["devices"]
+
+
+def find_device(name: str) -> dict:
+    for d in load_devices():
+        if d["name"] == name:
+            return d
+    raise KeyError(name)
+
+
+def relay_status(device: dict) -> dict:
+    try:
+        r = requests.get(f"https://{device['relay_host']}/status/{device['device_id']}", timeout=5)
+        r.raise_for_status()
+        return r.json()
+    except requests.RequestException as e:
+        return {"error": str(e)}
+
+
+async def _ctl_send(device: dict, message: dict, timeout: float = 15.0) -> dict:
+    uri = f"wss://{device['relay_host']}/ws/{device['device_id']}?role=ctl&token={device['token']}"
+    async with websockets.connect(uri, open_timeout=10) as ws:
+        await ws.send(json.dumps(message))
+        return json.loads(await asyncio.wait_for(ws.recv(), timeout=timeout))
+
+
+async def _push_ota(device: dict, firmware_path: str) -> dict:
+    uri = f"wss://{device['relay_host']}/ws/{device['device_id']}?role=ctl&token={device['token']}"
+    data = Path(firmware_path).read_bytes()
+    chunk_bytes = 3072
+    async with websockets.connect(uri, open_timeout=10) as ws:
+        await ws.send(json.dumps({"type": "ota_start", "size": len(data)}))
+        ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=10))
+        if not ack.get("ok"):
+            return ack
+        import base64
+        for i in range(0, len(data), chunk_bytes):
+            chunk = data[i : i + chunk_bytes]
+            await ws.send(json.dumps({"type": "ota_chunk", "data": base64.b64encode(chunk).decode()}))
+            ack = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+            if not ack.get("ok"):
+                return ack
+        await ws.send(json.dumps({"type": "ota_end"}))
+        return json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+
+
+PAGE = """
+<!doctype html><html><head><meta charset="utf-8">
+<title>LEDMatrix Remote - Fleet Manager</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;background:#10141a;color:#e8ebf0;margin:0;padding:24px}
+h1{font-size:22px}
+.card{background:#181d25;border:1px solid #2a313c;border-radius:10px;padding:18px;margin-bottom:16px;max-width:520px}
+.row{display:flex;justify-content:space-between;align-items:center;margin:6px 0}
+.ok{color:#5fd38d}.bad{color:#e06060}
+input[type=range]{width:220px}
+button,input[type=submit]{background:#6fa3ff;color:#06101f;border:0;border-radius:6px;padding:8px 14px;font-weight:600;cursor:pointer}
+a{color:#6fa3ff;text-decoration:none}
+.msg{color:#97a1b0;font-size:13px;margin-top:6px}
+</style></head><body>
+<h1>LEDMatrix Remote &mdash; Fleet Manager</h1>
+{% for d in devices %}
+<div class="card">
+  <h2>{{ d.name }}</h2>
+  <div class="row"><span>Device online</span>
+    <span class="{{ 'ok' if d.status.get('device_connected') else 'bad' }}">
+      {{ 'yes' if d.status.get('device_connected') else 'no' }}</span></div>
+  <div class="row"><span>This PC's stream connected</span>
+    <span class="{{ 'ok' if d.status.get('pc_connected') else 'bad' }}">
+      {{ 'yes' if d.status.get('pc_connected') else 'no' }}</span></div>
+
+  <form method="post" action="{{ url_for('set_brightness', name=d.name) }}" class="row">
+    <label>Brightness
+      <input type="range" min="0" max="15" name="level" value="{{ d.level }}"
+             oninput="this.nextElementSibling.textContent=this.value">
+      <span>{{ d.level }}</span>
+    </label>
+    <input type="submit" value="Set">
+  </form>
+
+  <form method="post" action="{{ url_for('update_firmware', name=d.name) }}" enctype="multipart/form-data" class="row">
+    <input type="file" name="firmware" accept=".bin" required>
+    <input type="submit" value="Push update">
+  </form>
+
+  <div class="row"><a href="{{ d.web_ui_url }}" target="_blank">Open this device's LEDMatrix settings &rarr;</a></div>
+  {% if d.msg %}<div class="msg">{{ d.msg }}</div>{% endif %}
+</div>
+{% endfor %}
+</body></html>
+"""
+
+
+@app.route("/")
+def index():
+    devices = load_devices()
+    for d in devices:
+        d["status"] = relay_status(d)
+        d["msg"] = request.args.get(f"msg_{d['name']}", "")
+        d["level"] = 8  # fallback if the device can't be reached for its real level
+        if d["status"].get("device_connected"):
+            try:
+                status = asyncio.run(_ctl_send(d, {"type": "get_status"}, timeout=5.0))
+                if status.get("ok") and "level" in status:
+                    d["level"] = status["level"]
+            except Exception:
+                pass  # keep the fallback rather than failing the whole page
+    return render_template_string(PAGE, devices=devices)
+
+
+@app.route("/device/<name>/brightness", methods=["POST"])
+def set_brightness(name):
+    device = find_device(name)
+    level = int(request.form.get("level", 8))
+    ack = asyncio.run(_ctl_send(device, {"type": "set_brightness", "level": level}))
+    return redirect(url_for("index", **{f"msg_{name}": f"Brightness: {ack}"}))
+
+
+@app.route("/device/<name>/update", methods=["POST"])
+def update_firmware(name):
+    device = find_device(name)
+    f = request.files["firmware"]
+    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
+        f.save(tmp.name)
+        tmp_path = tmp.name
+    try:
+        ack = asyncio.run(_push_ota(device, tmp_path))
+    finally:
+        os.unlink(tmp_path)
+    return redirect(url_for("index", **{f"msg_{name}": f"Update: {ack}"}))
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5050, debug=False)

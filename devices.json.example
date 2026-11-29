@@ -1,0 +1,12 @@
+{
+  "devices": [
+    {
+      "name": "Example Device",
+      "device_id": "<from this device's /api/identity>",
+      "token": "<from this device's /api/identity>",
+      "relay_host": "your-relay.your-account.workers.dev",
+      "lan_host": "192.168.1.100",
+      "web_ui_url": "http://<your-pc-lan-ip>:5000"
+    }
+  ]
+}
