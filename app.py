@@ -110,6 +110,13 @@ a{color:#6fa3ff;text-decoration:none}
   </form>
 
   <div class="row"><a href="{{ d.web_ui_url }}" target="_blank">Open this device's LEDMatrix settings &rarr;</a></div>
+
+  <form method="post" action="{{ url_for('factory_reset', name=d.name) }}" class="row"
+        onsubmit="return confirm('Factory reset {{ d.name }}? This wipes all saved settings (WiFi, relay, brightness) and the device will restart in hotspot mode.')">
+    <span style="color:#97a1b0;font-size:13px">Erase all settings &amp; re-enter setup mode</span>
+    <input type="submit" value="Factory reset" style="background:#e06060;color:#fff">
+  </form>
+
   {% if d.msg %}<div class="msg">{{ d.msg }}</div>{% endif %}
 </div>
 {% endfor %}
@@ -154,6 +161,16 @@ def update_firmware(name):
     finally:
         os.unlink(tmp_path)
     return redirect(url_for("index", **{f"msg_{name}": f"Update: {ack}"}))
+
+
+@app.route("/device/<name>/factory_reset", methods=["POST"])
+def factory_reset(name):
+    device = find_device(name)
+    try:
+        ack = asyncio.run(_ctl_send(device, {"type": "factory_reset"}, timeout=10.0))
+    except Exception as e:
+        ack = {"ok": False, "message": str(e)}
+    return redirect(url_for("index", **{f"msg_{name}": f"Factory reset: {ack}"}))
 
 
 if __name__ == "__main__":
