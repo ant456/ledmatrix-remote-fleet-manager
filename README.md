@@ -18,9 +18,7 @@ Part of LEDMatrix Remote, alongside
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install flask requests websockets
-copy devices.json.example devices.json
-# edit devices.json: name, device_id/token (from the device's GET /api/identity),
-# relay_host, lan_host, web_ui_url (that device's LEDMatrix instance)
+copy devices.json.example devices.json   # optional now — see auto-discovery below
 .\.venv\Scripts\python.exe app.py
 ```
 
@@ -29,3 +27,21 @@ Serves `http://localhost:5050` — reachable from any device on your LAN at
 
 `devices.json` holds real device tokens — it's gitignored; `devices.json.example`
 is the template.
+
+## Auto-discovery
+
+Devices running firmware that self-registers with the relay are added to
+`devices.json` automatically the first time the Fleet Manager page loads — no
+manual editing needed. Each new device gets a default name (`Device <id-prefix>`);
+rename it in `devices.json` if you like (the file is rewritten in place).
+
+This works by calling the relay's `GET /admin/devices` endpoint (which lists
+every registered device), so the Fleet Manager needs the relay **admin secret**.
+It looks for it in this order:
+
+1. `FLEET_ADMIN_SECRET` environment variable, or
+2. `fleet-manager/admin_secret.txt`, or
+3. `../relay-worker/admin_secret.txt` (the same file the relay uses locally).
+
+All of those are gitignored. If none is found, discovery is simply off and the
+UI shows an "Auto-discovery: off" banner — the rest of the page still works.

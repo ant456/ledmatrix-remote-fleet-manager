@@ -21,10 +21,70 @@ from flask import Flask, redirect, render_template_string, request, url_for
 
 app = Flask(__name__)
 DEVICES_PATH = Path(__file__).resolve().parent / "devices.json"
+RELAY_HOST = os.environ.get("RELAY_HOST", "ledmatrix-relay.narberthfire.workers.dev")
+
+
+def _load_admin_secret() -> str:
+    """Admin secret for the relay's /admin/devices (auto-discovery) endpoint.
+
+    Resolution order: FLEET_ADMIN_SECRET env var, then a local
+    fleet-manager/admin_secret.txt, then ../relay-worker/admin_secret.txt.
+    All are gitignored. Discovery is simply disabled if none is found.
+    """
+    env = os.environ.get("FLEET_ADMIN_SECRET", "")
+    if env:
+        return env.strip()
+    here = Path(__file__).resolve().parent
+    for candidate in (here / "admin_secret.txt", here.parent / "relay-worker" / "admin_secret.txt"):
+        try:
+            val = candidate.read_text().strip()
+            if val:
+                return val
+        except OSError:
+            continue
+    return ""
+
+
+ADMIN_SECRET = _load_admin_secret()
 
 
 def load_devices() -> list:
     return json.loads(DEVICES_PATH.read_text())["devices"]
+
+
+def save_devices(devices: list) -> None:
+    DEVICES_PATH.write_text(json.dumps({"devices": devices}, indent=2) + "\n")
+
+
+def discover_devices() -> list:
+    """Fetch registered devices from the relay and return new ones not yet in devices.json."""
+    if not ADMIN_SECRET:
+        return []
+    try:
+        r = requests.get(
+            f"https://{RELAY_HOST}/admin/devices",
+            headers={"Authorization": f"Bearer {ADMIN_SECRET}"},
+            timeout=10,
+        )
+        r.raise_for_status()
+        registered = r.json()
+    except requests.RequestException:
+        return []
+
+    current = load_devices()
+    existing_ids = {d["device_id"] for d in current}
+    new_devices = []
+    for device_id, token in registered.items():
+        if device_id not in existing_ids:
+            new_devices.append({
+                "name": f"Device {device_id[:8]}",
+                "device_id": device_id,
+                "token": token,
+                "relay_host": RELAY_HOST,
+                "lan_host": "",
+                "web_ui_url": "",
+            })
+    return new_devices
 
 
 def find_device(name: str) -> dict:
@@ -85,6 +145,14 @@ a{color:#6fa3ff;text-decoration:none}
 .msg{color:#97a1b0;font-size:13px;margin-top:6px}
 </style></head><body>
 <h1>LEDMatrix Remote &mdash; Fleet Manager</h1>
+<div class="msg" style="margin-bottom:16px">
+  {% if discovery_enabled %}
+  Auto-discovery: <span class="ok">on</span> &mdash; new devices registered on the relay appear here automatically.
+  {% else %}
+  Auto-discovery: <span class="bad">off</span> &mdash; set FLEET_ADMIN_SECRET or add fleet-manager/admin_secret.txt.
+  {% endif %}
+  {% if added %}Added {{ added }} new device(s) from the relay.{% endif %}
+</div>
 {% for d in devices %}
 <div class="card">
   <h2>{{ d.name }}</h2>
@@ -109,7 +177,11 @@ a{color:#6fa3ff;text-decoration:none}
     <input type="submit" value="Push update">
   </form>
 
+  {% if d.web_ui_url %}
   <div class="row"><a href="{{ d.web_ui_url }}" target="_blank">Open this device's LEDMatrix settings &rarr;</a></div>
+  {% else %}
+  <div class="row"><span style="color:#97a1b0;font-size:13px">Device ID: {{ d.device_id }}</span></div>
+  {% endif %}
 
   <form method="post" action="{{ url_for('factory_reset', name=d.name) }}" class="row"
         onsubmit="return confirm('Factory reset {{ d.name }}? This wipes all saved settings (WiFi, relay, brightness) and the device will restart in hotspot mode.')">
@@ -126,6 +198,13 @@ a{color:#6fa3ff;text-decoration:none}
 
 @app.route("/")
 def index():
+    # Auto-discover any devices registered on the relay that aren't in devices.json yet
+    new_devices = discover_devices()
+    if new_devices:
+        current = load_devices()
+        current.extend(new_devices)
+        save_devices(current)
+
     devices = load_devices()
     for d in devices:
         d["status"] = relay_status(d)
@@ -138,7 +217,12 @@ def index():
                     d["level"] = status["level"]
             except Exception:
                 pass  # keep the fallback rather than failing the whole page
-    return render_template_string(PAGE, devices=devices)
+    return render_template_string(
+        PAGE,
+        devices=devices,
+        discovery_enabled=bool(ADMIN_SECRET),
+        added=len(new_devices),
+    )
 
 
 @app.route("/device/<name>/brightness", methods=["POST"])
