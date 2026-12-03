@@ -11,15 +11,21 @@ Run: python app.py  (serves http://localhost:5050)
 """
 import asyncio
 import json
+import logging
 import os
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import requests
 import websockets
 from flask import Flask, redirect, render_template_string, request, url_for
 
+import instances
+
 app = Flask(__name__)
+log = logging.getLogger("fleet-manager")
 DEVICES_PATH = Path(__file__).resolve().parent / "devices.json"
 RELAY_HOST = os.environ.get("RELAY_HOST", "ledmatrix-relay.narberthfire.workers.dev")
 
@@ -85,6 +91,63 @@ def discover_devices() -> list:
                 "web_ui_url": "",
             })
     return new_devices
+
+
+def _lan_ip(device: dict) -> str:
+    """The device's own LAN address, as it reports it over the relay (works wherever the device is)."""
+    if not relay_status(device).get("device_connected"):
+        return ""
+    try:
+        reply = asyncio.run(_ctl_send(device, {"type": "get_status"}, timeout=5.0))
+    except Exception:
+        return ""
+    ip = str(reply.get("ip") or "")
+    return ip if ip and ip != "0.0.0.0" else ""
+
+
+# Page loads and the background loop both reconcile; only one at a time.
+_reconcile_lock = threading.Lock()
+RECONCILE_INTERVAL_S = 60
+
+
+def reconcile() -> int:
+    """Bring everything in line with what is registered on the relay. Returns how many devices were just added.
+
+    1. Devices registered on the relay that aren't in devices.json yet are added.
+    2. Every device (but the hand-run primary one) gets its own LEDMatrix instance -- instances/<device_id>/ in the
+       shared checkout -- provisioned if it doesn't exist and started if it isn't running (see instances.py).
+    3. devices.json gets that instance's web UI link, and the device's LAN address once it is known.
+    Idempotent and cheap when there is nothing to do, so it runs on every page load and every minute.
+    """
+    with _reconcile_lock:
+        new_devices = discover_devices()
+        devices = load_devices() + new_devices
+        changed = bool(new_devices)
+        for d in devices:
+            fields = {}
+            try:
+                fields.update(instances.ensure(d))
+            except Exception:
+                log.exception("could not provision/start the instance for %s", d.get("device_id"))
+            if not d.get("lan_host"):
+                ip = _lan_ip(d)
+                if ip:
+                    fields["lan_host"] = ip
+            if fields:
+                d.update(fields)
+                changed = True
+        if changed:
+            save_devices(devices)
+        return len(new_devices)
+
+
+def _reconcile_forever() -> None:
+    while True:
+        try:
+            reconcile()
+        except Exception:
+            log.exception("background reconcile failed")
+        time.sleep(RECONCILE_INTERVAL_S)
 
 
 def find_device(name: str) -> dict:
@@ -198,12 +261,8 @@ a{color:#6fa3ff;text-decoration:none}
 
 @app.route("/")
 def index():
-    # Auto-discover any devices registered on the relay that aren't in devices.json yet
-    new_devices = discover_devices()
-    if new_devices:
-        current = load_devices()
-        current.extend(new_devices)
-        save_devices(current)
+    # Auto-discover new devices and make sure each has a running LEDMatrix instance (see reconcile()).
+    added = reconcile()
 
     devices = load_devices()
     for d in devices:
@@ -221,7 +280,7 @@ def index():
         PAGE,
         devices=devices,
         discovery_enabled=bool(ADMIN_SECRET),
-        added=len(new_devices),
+        added=added,
     )
 
 
@@ -258,4 +317,5 @@ def factory_reset(name):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=_reconcile_forever, name="reconcile", daemon=True).start()
     app.run(host="0.0.0.0", port=5050, debug=False)

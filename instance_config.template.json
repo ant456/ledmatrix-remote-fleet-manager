@@ -1,0 +1,972 @@
+{
+    "web_display_autostart": true,
+    "auto_update": {
+        "enabled": false,
+        "channel": "stable"
+    },
+    "schedule": {
+        "enabled": false,
+        "mode": "per-day",
+        "start_time": "07:00",
+        "end_time": "23:00",
+        "days": {
+            "monday": {
+                "enabled": false,
+                "start_time": "07:00",
+                "end_time": "23:00"
+            },
+            "tuesday": {
+                "enabled": false,
+                "start_time": "07:00",
+                "end_time": "23:00"
+            },
+            "wednesday": {
+                "enabled": false,
+                "start_time": "07:00",
+                "end_time": "23:00"
+            },
+            "thursday": {
+                "enabled": false,
+                "start_time": "07:00",
+                "end_time": "23:00"
+            },
+            "friday": {
+                "enabled": false,
+                "start_time": "07:00",
+                "end_time": "23:00"
+            },
+            "saturday": {
+                "enabled": false,
+                "start_time": "07:00",
+                "end_time": "23:00"
+            },
+            "sunday": {
+                "enabled": false,
+                "start_time": "07:00",
+                "end_time": "23:00"
+            }
+        }
+    },
+    "plugin_schedules": {},
+    "dim_schedule": {
+        "enabled": false,
+        "dim_brightness": 30,
+        "mode": "global",
+        "start_time": "20:00",
+        "end_time": "07:00",
+        "days": {
+            "monday": {
+                "enabled": false,
+                "start_time": "20:00",
+                "end_time": "07:00"
+            },
+            "tuesday": {
+                "enabled": false,
+                "start_time": "20:00",
+                "end_time": "07:00"
+            },
+            "wednesday": {
+                "enabled": false,
+                "start_time": "20:00",
+                "end_time": "07:00"
+            },
+            "thursday": {
+                "enabled": false,
+                "start_time": "20:00",
+                "end_time": "07:00"
+            },
+            "friday": {
+                "enabled": false,
+                "start_time": "20:00",
+                "end_time": "07:00"
+            },
+            "saturday": {
+                "enabled": false,
+                "start_time": "20:00",
+                "end_time": "07:00"
+            },
+            "sunday": {
+                "enabled": false,
+                "start_time": "20:00",
+                "end_time": "07:00"
+            }
+        }
+    },
+    "timezone": "America/New_York",
+    "target_fps": 100,
+    "location": {
+        "city": "Tampa",
+        "state": "Florida",
+        "country": "US"
+    },
+    "display": {
+        "hardware": {
+            "rows": 32,
+            "cols": 64,
+            "chain_length": 2,
+            "parallel": 1,
+            "brightness": 100,
+            "hardware_mapping": "adafruit-hat",
+            "scan_mode": 0,
+            "pwm_bits": 9,
+            "pwm_dither_bits": 1,
+            "pwm_lsb_nanoseconds": 130,
+            "disable_hardware_pulsing": false,
+            "inverse_colors": false,
+            "show_refresh_rate": false,
+            "led_rgb_sequence": "RGB",
+            "limit_refresh_rate_hz": 100,
+            "pixel_mapper_config": "",
+            "orientation": "normal",
+            "row_address_type": 0,
+            "multiplexing": 0,
+            "panel_type": "",
+            "backend": "remote_esp32"
+        },
+        "runtime": {
+            "gpio_slowdown": 3,
+            "rp1_rio": 0
+        },
+        "remote_esp32": {
+            "relay_url": "ledmatrix-relay.narberthfire.workers.dev",
+            "device_id": "",
+            "token": "",
+            "target_fps": 10
+        },
+        "double_sided": {
+            "enabled": false,
+            "copies": 2,
+            "axis": "horizontal"
+        },
+        "display_durations": {},
+        "plugin_rotation_order": [],
+        "use_short_date_format": false,
+        "vegas_scroll": {
+            "live_in_ticker": true,
+            "live_weight": 3,
+            "favorite_live_weight": 5,
+            "enabled": false,
+            "scroll_speed": 50,
+            "separator_width": 32,
+            "plugin_order": [
+                "7-segment-clock",
+                "basketball-scoreboard",
+                "christmas-countdown",
+                "chromaclock-wide"
+            ],
+            "excluded_plugins": [],
+            "target_fps": 125,
+            "buffer_ahead": 2,
+            "intra_plugin_gap": 8,
+            "render_width_pct": 100,
+            "min_content_separation": 24,
+            "min_cut_gap": 6,
+            "continuous_scroll": true,
+            "smooth_scroll": true,
+            "extend_threshold_screens": 2.0,
+            "auto_trim": true,
+            "trim_threshold": 10,
+            "content_padding": 8,
+            "min_plugin_width": 8,
+            "lead_in_width": 0,
+            "plugins_per_cycle": 6,
+            "max_plugin_width_ratio": 0.0,
+            "overflow_mode": "rotate",
+            "dynamic_duration_enabled": true,
+            "min_cycle_duration": 60,
+            "max_cycle_duration": 240,
+            "frame_based_scrolling": true,
+            "scroll_delay": 0.02,
+            "live_in_ticker_migrated": true,
+            "live_refresh": true
+        },
+        "dirty_tracking": false
+    },
+    "sync": {
+        "role": "standalone",
+        "port": 5765,
+        "follower_position": "left"
+    },
+    "plugin_system": {
+        "plugins_directory": "plugin-repos"
+    },
+    "fetch_service": {
+        "enabled": true,
+        "max_wait_seconds": 2,
+        "rate_limits": {
+            "*.espn.com": {
+                "per_second": 20,
+                "burst": 200
+            }
+        }
+    },
+    "web-ui-info": {
+        "enabled": false,
+        "display_duration": 10
+    },
+    "gift-greeting": {
+        "enabled": false,
+        "message": "Merry Christmas!",
+        "name": "",
+        "display_duration": 15
+    },
+    "starlark-apps": {
+        "enabled": false
+    },
+    "basketball-scoreboard": {
+        "scroll_card": {
+            "upcoming_center": "vs",
+            "switch_upcoming_center": "date_time",
+            "vs_text": "VS",
+            "date_format": "abbrev",
+            "switch_date_format": "numeric",
+            "time_format": "12h",
+            "show_date": true,
+            "show_time": true,
+            "switch_show_date": true,
+            "switch_show_time": true,
+            "switch_recent_show_date": true,
+            "swap_date_time": false,
+            "center_gap_ratio": 0.28,
+            "center_gap_min": 22,
+            "center_gap_max": 40
+        },
+        "enabled": true,
+        "display_duration": 30.0,
+        "update_interval": 3600,
+        "game_display_duration": 15.0,
+        "timezone": "",
+        "background_service": {
+            "request_timeout": 30.0,
+            "max_retries": 3,
+            "priority": 2
+        },
+        "nba": {
+            "enabled": true,
+            "favorite_teams": [],
+            "exclude_teams": [],
+            "display_modes": {
+                "show_live": true,
+                "show_recent": true,
+                "show_upcoming": true,
+                "live_display_mode": "switch",
+                "recent_display_mode": "switch",
+                "upcoming_display_mode": "switch"
+            },
+            "scroll_settings": {
+                "scroll_speed": 50.0,
+                "scroll_delay": 0.01,
+                "gap_between_games": 48,
+                "show_league_separators": true,
+                "dynamic_duration": true,
+                "game_card_width": 128
+            },
+            "live_priority": true,
+            "live_game_duration": 20,
+            "non_favorite_live_game_duration": 0,
+            "live_update_interval": 30,
+            "recent_update_interval": 3600,
+            "upcoming_update_interval": 3600,
+            "stale_game_timeout": 300,
+            "odds_update_interval": 3600,
+            "live_odds_update_interval": 60,
+            "update_interval_seconds": 3600,
+            "game_limits": {
+                "recent_games_to_show": 1,
+                "upcoming_games_to_show": 1,
+                "other_upcoming_games_to_show": 1,
+                "other_recent_games_to_show": 1,
+                "other_rotation_interval_seconds": 1800,
+                "favorite_rotation_boost": 1,
+                "other_games_min_quality": "ranked",
+                "other_games_divisions": [
+                    "fbs"
+                ]
+            },
+            "display_options": {
+                "show_records": false,
+                "show_ranking": false,
+                "show_odds": true
+            },
+            "filtering": {
+                "show_favorite_teams_only": true,
+                "show_all_live": false,
+                "favorite_live_boost": 2
+            },
+            "display_durations": {
+                "base": 15,
+                "live": 20,
+                "recent": 15.0,
+                "upcoming": 15.0
+            },
+            "dynamic_duration": {
+                "enabled": false,
+                "modes": {
+                    "live": {
+                        "enabled": false
+                    },
+                    "recent": {
+                        "enabled": false
+                    },
+                    "upcoming": {
+                        "enabled": false
+                    }
+                }
+            },
+            "mode_durations": {
+                "recent_mode_duration": null,
+                "upcoming_mode_duration": null,
+                "live_mode_duration": null
+            }
+        },
+        "wnba": {
+            "enabled": false,
+            "favorite_teams": [],
+            "exclude_teams": [],
+            "display_modes": {
+                "show_live": true,
+                "show_recent": true,
+                "show_upcoming": true,
+                "live_display_mode": "switch",
+                "recent_display_mode": "switch",
+                "upcoming_display_mode": "switch"
+            },
+            "scroll_settings": {
+                "scroll_speed": 50.0,
+                "scroll_delay": 0.01,
+                "gap_between_games": 48,
+                "show_league_separators": true,
+                "dynamic_duration": true,
+                "game_card_width": 128
+            },
+            "live_priority": true,
+            "live_game_duration": 20,
+            "non_favorite_live_game_duration": 0,
+            "live_update_interval": 30,
+            "recent_update_interval": 3600,
+            "upcoming_update_interval": 3600,
+            "stale_game_timeout": 300,
+            "odds_update_interval": 3600,
+            "live_odds_update_interval": 60,
+            "update_interval_seconds": 3600,
+            "game_limits": {
+                "recent_games_to_show": 1,
+                "upcoming_games_to_show": 1,
+                "other_upcoming_games_to_show": 1,
+                "other_recent_games_to_show": 1,
+                "other_rotation_interval_seconds": 1800,
+                "favorite_rotation_boost": 1,
+                "other_games_min_quality": "ranked",
+                "other_games_divisions": [
+                    "fbs"
+                ]
+            },
+            "display_options": {
+                "show_records": false,
+                "show_ranking": false,
+                "show_odds": true
+            },
+            "filtering": {
+                "show_favorite_teams_only": true,
+                "show_all_live": false,
+                "favorite_live_boost": 2
+            },
+            "display_durations": {
+                "base": 15,
+                "live": 20,
+                "recent": 15.0,
+                "upcoming": 15.0
+            },
+            "dynamic_duration": {
+                "enabled": false,
+                "modes": {
+                    "live": {
+                        "enabled": false
+                    },
+                    "recent": {
+                        "enabled": false
+                    },
+                    "upcoming": {
+                        "enabled": false
+                    }
+                }
+            },
+            "mode_durations": {
+                "recent_mode_duration": null,
+                "upcoming_mode_duration": null,
+                "live_mode_duration": null
+            }
+        },
+        "ncaam": {
+            "enabled": false,
+            "favorite_teams": [],
+            "exclude_teams": [],
+            "display_modes": {
+                "show_live": true,
+                "show_recent": true,
+                "show_upcoming": true,
+                "live_display_mode": "switch",
+                "recent_display_mode": "switch",
+                "upcoming_display_mode": "switch"
+            },
+            "scroll_settings": {
+                "scroll_speed": 50.0,
+                "scroll_delay": 0.01,
+                "gap_between_games": 48,
+                "show_league_separators": true,
+                "dynamic_duration": true,
+                "game_card_width": 128
+            },
+            "live_priority": true,
+            "live_game_duration": 20,
+            "non_favorite_live_game_duration": 0,
+            "live_update_interval": 30,
+            "recent_update_interval": 3600,
+            "upcoming_update_interval": 3600,
+            "stale_game_timeout": 300,
+            "odds_update_interval": 3600,
+            "live_odds_update_interval": 60,
+            "update_interval_seconds": 3600,
+            "game_limits": {
+                "recent_games_to_show": 1,
+                "upcoming_games_to_show": 1,
+                "other_upcoming_games_to_show": 1,
+                "other_recent_games_to_show": 1,
+                "other_rotation_interval_seconds": 1800,
+                "favorite_rotation_boost": 1,
+                "other_games_min_quality": "ranked",
+                "other_games_divisions": [
+                    "fbs"
+                ]
+            },
+            "display_options": {
+                "show_records": false,
+                "show_ranking": true,
+                "show_odds": true
+            },
+            "filtering": {
+                "show_favorite_teams_only": true,
+                "show_all_live": false,
+                "favorite_live_boost": 2
+            },
+            "march_madness": {
+                "show_seeds": true,
+                "show_round": true,
+                "show_region": false,
+                "tournament_games_limit": 10,
+                "tournament_mode": false
+            },
+            "display_durations": {
+                "base": 15,
+                "live": 20,
+                "recent": 15.0,
+                "upcoming": 15.0
+            },
+            "dynamic_duration": {
+                "enabled": false,
+                "modes": {
+                    "live": {
+                        "enabled": false
+                    },
+                    "recent": {
+                        "enabled": false
+                    },
+                    "upcoming": {
+                        "enabled": false
+                    }
+                }
+            },
+            "mode_durations": {
+                "recent_mode_duration": null,
+                "upcoming_mode_duration": null,
+                "live_mode_duration": null
+            }
+        },
+        "ncaaw": {
+            "enabled": false,
+            "favorite_teams": [],
+            "exclude_teams": [],
+            "display_modes": {
+                "show_live": true,
+                "show_recent": true,
+                "show_upcoming": true,
+                "live_display_mode": "switch",
+                "recent_display_mode": "switch",
+                "upcoming_display_mode": "switch"
+            },
+            "scroll_settings": {
+                "scroll_speed": 50.0,
+                "scroll_delay": 0.01,
+                "gap_between_games": 48,
+                "show_league_separators": true,
+                "dynamic_duration": true,
+                "game_card_width": 128
+            },
+            "live_priority": true,
+            "live_game_duration": 20,
+            "non_favorite_live_game_duration": 0,
+            "live_update_interval": 30,
+            "recent_update_interval": 3600,
+            "upcoming_update_interval": 3600,
+            "stale_game_timeout": 300,
+            "odds_update_interval": 3600,
+            "live_odds_update_interval": 60,
+            "update_interval_seconds": 3600,
+            "game_limits": {
+                "recent_games_to_show": 1,
+                "upcoming_games_to_show": 1,
+                "other_upcoming_games_to_show": 1,
+                "other_recent_games_to_show": 1,
+                "other_rotation_interval_seconds": 1800,
+                "favorite_rotation_boost": 1,
+                "other_games_min_quality": "ranked",
+                "other_games_divisions": [
+                    "fbs"
+                ]
+            },
+            "display_options": {
+                "show_records": false,
+                "show_ranking": true,
+                "show_odds": true
+            },
+            "filtering": {
+                "show_favorite_teams_only": true,
+                "show_all_live": false,
+                "favorite_live_boost": 2
+            },
+            "march_madness": {
+                "show_seeds": true,
+                "show_round": true,
+                "show_region": false,
+                "tournament_games_limit": 10,
+                "tournament_mode": false
+            },
+            "display_durations": {
+                "base": 15,
+                "live": 20,
+                "recent": 15.0,
+                "upcoming": 15.0
+            },
+            "dynamic_duration": {
+                "enabled": false,
+                "modes": {
+                    "live": {
+                        "enabled": false
+                    },
+                    "recent": {
+                        "enabled": false
+                    },
+                    "upcoming": {
+                        "enabled": false
+                    }
+                }
+            },
+            "mode_durations": {
+                "recent_mode_duration": null,
+                "upcoming_mode_duration": null,
+                "live_mode_duration": null
+            }
+        },
+        "customization": {
+            "score_text": {
+                "font": "PressStart2P-Regular.ttf",
+                "font_size": 10,
+                "text_color": [
+                    255,
+                    255,
+                    255
+                ]
+            },
+            "period_text": {
+                "font": "PressStart2P-Regular.ttf",
+                "font_size": 8,
+                "text_color": [
+                    255,
+                    255,
+                    255
+                ]
+            },
+            "team_name": {
+                "font": "PressStart2P-Regular.ttf",
+                "font_size": 8,
+                "text_color": [
+                    255,
+                    255,
+                    255
+                ]
+            },
+            "status_text": {
+                "font": "4x6-font.ttf",
+                "font_size": 6,
+                "text_color": [
+                    255,
+                    255,
+                    255
+                ]
+            },
+            "detail_text": {
+                "font": "4x6-font.ttf",
+                "font_size": 6,
+                "text_color": [
+                    255,
+                    255,
+                    255
+                ]
+            },
+            "odds_text": {
+                "font": "4x6-font.ttf",
+                "font_size": 6,
+                "text_color": [
+                    0,
+                    255,
+                    0
+                ]
+            },
+            "rank_text": {
+                "font": "PressStart2P-Regular.ttf",
+                "font_size": 10,
+                "text_color": [
+                    255,
+                    255,
+                    255
+                ]
+            },
+            "layout": {
+                "home_logo": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                },
+                "away_logo": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                },
+                "score": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                },
+                "status": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                },
+                "date": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                },
+                "time": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                },
+                "record": {
+                    "x_offset": 0,
+                    "y_offset": 0,
+                    "away_x_offset": 0,
+                    "home_x_offset": 0
+                },
+                "ranking": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                },
+                "odds": {
+                    "x_offset": 0,
+                    "y_offset": 0
+                }
+            },
+            "favorite_result_colors": {
+                "enabled": false,
+                "win_color": [
+                    0,
+                    255,
+                    0
+                ],
+                "loss_color": [
+                    255,
+                    0,
+                    0
+                ],
+                "tie_color": [
+                    255,
+                    200,
+                    0
+                ]
+            },
+            "modes": {
+                "live": {
+                    "score_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "period_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "team_name": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "status_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "detail_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "odds_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "rank_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "layout": {
+                        "home_logo": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "away_logo": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "score": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "status": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "date": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "time": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "record": {
+                            "x_offset": null,
+                            "y_offset": null,
+                            "away_x_offset": null,
+                            "home_x_offset": null
+                        },
+                        "ranking": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "odds": {
+                            "x_offset": null,
+                            "y_offset": null
+                        }
+                    }
+                },
+                "upcoming": {
+                    "score_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "period_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "team_name": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "status_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "detail_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "odds_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "rank_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "layout": {
+                        "home_logo": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "away_logo": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "score": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "status": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "date": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "time": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "record": {
+                            "x_offset": null,
+                            "y_offset": null,
+                            "away_x_offset": null,
+                            "home_x_offset": null
+                        },
+                        "ranking": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "odds": {
+                            "x_offset": null,
+                            "y_offset": null
+                        }
+                    }
+                },
+                "recent": {
+                    "score_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "period_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "team_name": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "status_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "detail_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "odds_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "rank_text": {
+                        "font": null,
+                        "font_size": null,
+                        "text_color": null
+                    },
+                    "layout": {
+                        "home_logo": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "away_logo": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "score": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "status": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "date": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "time": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "record": {
+                            "x_offset": null,
+                            "y_offset": null,
+                            "away_x_offset": null,
+                            "home_x_offset": null
+                        },
+                        "ranking": {
+                            "x_offset": null,
+                            "y_offset": null
+                        },
+                        "odds": {
+                            "x_offset": null,
+                            "y_offset": null
+                        }
+                    }
+                }
+            }
+        },
+        "schedule_lookback_days": 14,
+        "schedule_lookahead_days": 7,
+        "no_data_interval_seconds": 300,
+        "live_idle_max_interval_seconds": 900,
+        "live_priority": false
+    },
+    "christmas-countdown": {
+        "enabled": true
+    },
+    "chromaclock-wide": {
+        "enabled": true
+    },
+    "7-segment-clock": {
+        "enabled": true,
+        "display_duration": 15.0,
+        "is_24_hour_format": false,
+        "has_leading_zero": false,
+        "has_flashing_separator": true,
+        "digit_spacing": 2.0,
+        "color": "#FFFFFF",
+        "live_priority": false,
+        "location": {
+            "timezone": "America/New_York"
+        }
+    },
+    "nfl-live-field": {
+        "enabled": false
+    },
+    "sky-weather": {
+        "enabled": true,
+        "ha_token": "",
+        "pages": [
+            "now",
+            "moon",
+            "hourly",
+            "daily",
+            "details"
+        ],
+        "page_seconds": 7,
+        "radar": false,
+        "alerts": true,
+        "poll_seconds": 60
+    },
+    "govee-lights": {
+        "enabled": true
+    }
+}

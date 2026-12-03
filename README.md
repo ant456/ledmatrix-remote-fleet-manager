@@ -45,3 +45,13 @@ It looks for it in this order:
 
 All of those are gitignored. If none is found, discovery is simply off and the
 UI shows an "Auto-discovery: off" banner — the rest of the page still works.
+
+## Per-device LEDMatrix instances (automatic)
+
+Every device also gets its own LEDMatrix instance (its own plugins/config/web UI), provisioned and started by the
+Fleet Manager the moment the device is discovered -- no folder copying, no port picking, no config editing. All
+instances share one `upstream-ledmatrix` checkout and one virtualenv; each lives in
+`upstream-ledmatrix/instances/<device_id>/`. See `instances.py` for the layout and the environment variables used to
+keep them apart. Settings: `LEDMATRIX_ROOT` (checkout location, default `../upstream-ledmatrix`) and
+`FLEET_HOST_IP` (the address used in the web UI links, default: this PC's LAN address). Needs `psutil`
+(`pip install psutil` in this venv).
