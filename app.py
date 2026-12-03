@@ -65,6 +65,28 @@ def save_devices(devices: list) -> None:
     os.replace(tmp, DEVICES_PATH)
 
 
+REMOVED_PATH = Path(__file__).resolve().parent / "removed_devices.json"
+
+
+def load_removed() -> dict:
+    """Devices the user removed: {device_id: {"name": ..., "removed_at": ...}}.
+
+    The relay keeps listing a device until someone deletes it there, and reconcile() adds back everything the relay
+    lists, so a device only stays removed if the Fleet Manager remembers that it was. No tokens are kept here.
+    """
+    try:
+        data = json.loads(REMOVED_PATH.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_removed(removed: dict) -> None:
+    tmp = REMOVED_PATH.with_name(REMOVED_PATH.name + ".tmp")
+    tmp.write_text(json.dumps(removed, indent=2) + "\n")
+    os.replace(tmp, REMOVED_PATH)
+
+
 def discover_devices() -> list:
     """Fetch registered devices from the relay and return new ones not yet in devices.json."""
     if not ADMIN_SECRET:
@@ -82,9 +104,14 @@ def discover_devices() -> list:
 
     current = load_devices()
     existing_ids = {d["device_id"] for d in current}
+    removed_ids = set(load_removed())
     new_devices = []
     for device_id, token in registered.items():
-        if device_id not in existing_ids:
+        # The relay's registration endpoint is public, so an id is untrusted input: it becomes a folder name in
+        # instances.py. Anything that is not a plain token is ignored rather than provisioned.
+        if not instances.valid_device_id(device_id) or not isinstance(token, str):
+            continue
+        if device_id not in existing_ids and device_id not in removed_ids:
             new_devices.append({
                 "name": f"Device {device_id[:8]}",
                 "device_id": device_id,
@@ -221,8 +248,15 @@ a{color:#6fa3ff;text-decoration:none}
 .namebar input[type=text]{flex:1;min-width:0;background:transparent;color:#e8ebf0;border:1px solid transparent;border-radius:6px;padding:4px 8px;font:inherit;font-size:20px;font-weight:600}
 .namebar input[type=text]:hover,.namebar input[type=text]:focus{border-color:#2a313c;background:#10141a;outline:none}
 .namebar input[type=submit]{padding:6px 12px;background:#2a313c;color:#e8ebf0;font-weight:500}
+.notice{background:#1d2a3a;border:1px solid #2f4a6b;border-radius:8px;padding:10px 14px;margin-bottom:16px;max-width:520px;font-size:14px}
+.removed{max-width:520px;margin-top:28px;padding-top:12px;border-top:1px solid #2a313c}
+.removed h3{font-size:15px;color:#97a1b0;margin:0 0 6px}
+.removed form{display:flex;justify-content:space-between;align-items:center;margin:6px 0}
+.removed input[type=submit]{background:#2a313c;color:#e8ebf0;font-weight:500;padding:5px 12px}
+.danger{background:transparent!important;color:#e06060!important;border:1px solid #5a2a2a!important;font-weight:500!important}
 </style></head><body>
 <h1>LEDMatrix Remote &mdash; Fleet Manager</h1>
+{% if notice %}<div class="notice">{{ notice }}</div>{% endif %}
 <div class="msg" style="margin-bottom:16px">
   {% if discovery_enabled %}
   Auto-discovery: <span class="ok">on</span> &mdash; new devices registered on the relay appear here automatically.
@@ -271,9 +305,26 @@ a{color:#6fa3ff;text-decoration:none}
     <input type="submit" value="Factory reset" style="background:#e06060;color:#fff">
   </form>
 
+  <form method="post" action="{{ url_for('remove_device', device_id=d.device_id) }}" class="row"
+        onsubmit='return confirm({{ ("Remove " ~ d.name ~ " from the Fleet Manager? It stops being managed here and its LEDMatrix instance is stopped and archived. The device itself is NOT reset and keeps working; you can restore it from the Removed list below.")|tojson }})'>
+    <span style="color:#97a1b0;font-size:13px">Stop managing this device here</span>
+    <input type="submit" value="Remove" class="danger">
+  </form>
+
   {% if d.msg %}<div class="msg">{{ d.msg }}</div>{% endif %}
 </div>
 {% endfor %}
+{% if removed %}
+<div class="removed">
+  <h3>Removed devices</h3>
+  {% for r in removed %}
+  <form method="post" action="{{ url_for('restore_device', device_id=r.device_id) }}">
+    <span>{{ r.name }} <span style="color:#97a1b0;font-size:12px">({{ r.device_id[:8] }}, removed {{ r.removed_at }})</span></span>
+    <input type="submit" value="Restore">
+  </form>
+  {% endfor %}
+</div>
+{% endif %}
 </body></html>
 """
 
@@ -301,6 +352,10 @@ def index():
         discovery_enabled=bool(ADMIN_SECRET),
         max_name_len=MAX_NAME_LEN,
         added=added,
+        notice=request.args.get("notice", ""),
+        removed=[{"device_id": i, "name": r.get("name", i), "removed_at": r.get("removed_at", "")}
+                 for i, r in sorted(load_removed().items(), key=lambda kv: kv[1].get("removed_at", ""))
+                 if isinstance(r, dict)],
     )
 
 
@@ -326,6 +381,65 @@ def rename_device(device_id):
                 save_devices(devices)
         msg = f"Renamed to {new_name}."
     return redirect(url_for("index", **{f"msg_{device_id}": msg}))
+
+
+@app.route("/device/<device_id>/remove", methods=["POST"])
+def remove_device(device_id):
+    """Take a device out of the Fleet Manager: forget it, stop its LEDMatrix instance and archive that instance.
+
+    The device itself is not touched (no factory reset) and stays registered on the relay; it is just not managed
+    here any more, and reconcile() will not add it back (see load_removed).
+    """
+    with _reconcile_lock:
+        devices = load_devices()
+        target = next((d for d in devices if d["device_id"] == device_id), None)
+        if target is None:
+            abort(404)
+        name = target.get("name") or device_id
+        # Record the removal BEFORE changing devices.json: if anything below fails half way, the device is at worst
+        # still listed, never listed again after it was removed.
+        removed = load_removed()
+        removed[device_id] = {"name": name, "removed_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        save_removed(removed)
+        save_devices([d for d in devices if d["device_id"] != device_id])
+        problem = ""
+        archived = None
+        try:
+            instances.stop(device_id)
+            archived = instances.archive(device_id)
+        except Exception as e:  # noqa: BLE001 - report it, the device is removed either way
+            log.exception("removed %s but could not clean up its instance", device_id)
+            problem = str(e)
+    msg = f"Removed {name}."
+    if archived:
+        msg += f" Its LEDMatrix instance was stopped and its settings archived in {archived}."
+    if problem:
+        msg += f" Its LEDMatrix instance could not be fully cleaned up ({problem}); it can be deleted by hand."
+    return redirect(url_for("index", notice=msg))
+
+
+@app.route("/removed/<device_id>/restore", methods=["POST"])
+def restore_device(device_id):
+    """Undo a removal: forget that the device was removed, so the next reconcile adds it back from the relay."""
+    with _reconcile_lock:
+        removed = load_removed()
+        entry = removed.pop(device_id, None)
+        if entry is None:
+            abort(404)
+        save_removed(removed)
+    reconcile()  # takes the lock itself; re-adds the device (with a fresh instance) if the relay still lists it
+    name = entry.get("name") or ""
+    with _reconcile_lock:
+        devices = load_devices()
+        target = next((d for d in devices if d["device_id"] == device_id), None)
+        if target is not None and name and target.get("name") != name:
+            target["name"] = name
+            save_devices(devices)
+    if target is not None:
+        msg = f"Restored {name or device_id}. It has a fresh LEDMatrix instance; the old one is still in instances/_removed."
+    else:
+        msg = f"{name or device_id} will reappear as soon as the relay lists it."
+    return redirect(url_for("index", notice=msg))
 
 
 @app.route("/device/<device_id>/brightness", methods=["POST"])

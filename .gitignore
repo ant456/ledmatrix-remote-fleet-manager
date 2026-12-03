@@ -3,3 +3,4 @@ __pycache__/
 devices.json
 admin_secret.txt
 *.log
+removed_devices.json

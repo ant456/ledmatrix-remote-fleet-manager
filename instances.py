@@ -30,6 +30,7 @@ device it points at alone, so the two never fight over one device's relay connec
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -55,7 +56,19 @@ RESERVED_PORTS = {5000, 5050}
 _lock = threading.RLock()
 
 
+#: What a device id may look like. The relay accepts any string from any caller, and the id becomes a folder name
+#: here, so anything that could climb out of instances/ (path separators, "..") must never get that far. Real ids are
+#: 16 hex characters; this allows a little more than that, but nothing that is a path.
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def valid_device_id(device_id) -> bool:
+    return isinstance(device_id, str) and bool(_DEVICE_ID_RE.match(device_id))
+
+
 def instance_dir(device_id: str) -> Path:
+    if not valid_device_id(device_id):
+        raise ValueError(f"not a valid device id: {device_id!r}")
     return INSTANCES_DIR / device_id
 
 
@@ -330,6 +343,36 @@ def stop(device_id: str) -> None:
             if _alive(pid, needle):
                 _kill_tree(pid)
             _pid_file(device_id, which).unlink(missing_ok=True)
+
+
+def archive(device_id: str) -> Optional[Path]:
+    """Move a stopped instance's folder to instances/_removed/<device_id>-<timestamp>/. None if it has no folder.
+
+    Archived, not deleted: it holds the device's plugin choices and settings, which are worth keeping if the removal
+    was a mistake. The _removed folder has no instance.json of its own, so nothing treats it as an instance and the
+    port the instance had is free again. Stop the instance first: Windows will not move a folder with open files.
+    """
+    with _lock:
+        d = instance_dir(device_id)
+        if not d.exists():
+            return None
+        dest_root = INSTANCES_DIR / "_removed"
+        dest_root.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+        dest = dest_root / f"{device_id}-{stamp}"
+        n = 1
+        while dest.exists():  # removed twice within a second: never move onto an existing archive
+            n += 1
+            dest = dest_root / f"{device_id}-{stamp}-{n}"
+        for attempt in range(6):
+            try:
+                os.replace(d, dest)
+                return dest
+            except PermissionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.5)  # a just-killed process can hold its files for a moment
+        return None
 
 
 # -- the one call the Fleet Manager makes ---------------------------------------------------------
