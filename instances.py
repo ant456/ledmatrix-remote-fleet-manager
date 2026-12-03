@@ -34,6 +34,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Optional
@@ -309,11 +310,16 @@ def _kill_tree(pid: int, timeout: float = 5.0) -> None:
             p.terminate()
         except psutil.NoSuchProcess:
             pass
-    _gone, alive = psutil.wait_procs(procs, timeout=timeout)
-    for p in alive:
+    # psutil.wait_procs() can raise AccessDenied on Windows for a process that is already on its way out, so wait by
+    # polling for the PIDs instead, then force-kill whatever is still there.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and any(psutil.pid_exists(p.pid) for p in procs):
+        time.sleep(0.1)
+    for p in procs:
         try:
-            p.kill()
-        except psutil.NoSuchProcess:
+            if psutil.pid_exists(p.pid):
+                p.kill()
+        except psutil.Error:
             pass
 
 
