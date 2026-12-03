@@ -20,7 +20,7 @@ from pathlib import Path
 
 import requests
 import websockets
-from flask import Flask, redirect, render_template_string, request, url_for
+from flask import Flask, abort, redirect, render_template_string, request, url_for
 
 import instances
 
@@ -59,7 +59,10 @@ def load_devices() -> list:
 
 
 def save_devices(devices: list) -> None:
-    DEVICES_PATH.write_text(json.dumps({"devices": devices}, indent=2) + "\n")
+    # Write-then-rename, so a crash mid-write can never leave a truncated devices.json (it holds every token).
+    tmp = DEVICES_PATH.with_name(DEVICES_PATH.name + ".tmp")
+    tmp.write_text(json.dumps({"devices": devices}, indent=2) + "\n")
+    os.replace(tmp, DEVICES_PATH)
 
 
 def discover_devices() -> list:
@@ -150,11 +153,19 @@ def _reconcile_forever() -> None:
         time.sleep(RECONCILE_INTERVAL_S)
 
 
-def find_device(name: str) -> dict:
+def find_device(device_id: str) -> dict:
     for d in load_devices():
-        if d["name"] == name:
+        if d["device_id"] == device_id:
             return d
-    raise KeyError(name)
+    abort(404)
+
+
+MAX_NAME_LEN = 40
+
+
+def clean_name(raw: str) -> str:
+    """A display label from user input: whitespace collapsed, no control characters. "" if nothing usable."""
+    return " ".join("".join(ch for ch in (raw or "") if ch.isprintable() or ch.isspace()).split())
 
 
 def relay_status(device: dict) -> dict:
@@ -206,6 +217,10 @@ input[type=range]{width:220px}
 button,input[type=submit]{background:#6fa3ff;color:#06101f;border:0;border-radius:6px;padding:8px 14px;font-weight:600;cursor:pointer}
 a{color:#6fa3ff;text-decoration:none}
 .msg{color:#97a1b0;font-size:13px;margin-top:6px}
+.namebar{display:flex;gap:8px;align-items:center;margin:0 0 8px}
+.namebar input[type=text]{flex:1;min-width:0;background:transparent;color:#e8ebf0;border:1px solid transparent;border-radius:6px;padding:4px 8px;font:inherit;font-size:20px;font-weight:600}
+.namebar input[type=text]:hover,.namebar input[type=text]:focus{border-color:#2a313c;background:#10141a;outline:none}
+.namebar input[type=submit]{padding:6px 12px;background:#2a313c;color:#e8ebf0;font-weight:500}
 </style></head><body>
 <h1>LEDMatrix Remote &mdash; Fleet Manager</h1>
 <div class="msg" style="margin-bottom:16px">
@@ -218,7 +233,11 @@ a{color:#6fa3ff;text-decoration:none}
 </div>
 {% for d in devices %}
 <div class="card">
-  <h2>{{ d.name }}</h2>
+  <form method="post" action="{{ url_for('rename_device', device_id=d.device_id) }}" class="namebar">
+    <input type="text" name="name" value="{{ d.name }}" maxlength="{{ max_name_len }}" required
+           aria-label="Device name" title="Click to rename this device (label only)">
+    <input type="submit" value="Rename">
+  </form>
   <div class="row"><span>Device online</span>
     <span class="{{ 'ok' if d.status.get('device_connected') else 'bad' }}">
       {{ 'yes' if d.status.get('device_connected') else 'no' }}</span></div>
@@ -226,7 +245,7 @@ a{color:#6fa3ff;text-decoration:none}
     <span class="{{ 'ok' if d.status.get('pc_connected') else 'bad' }}">
       {{ 'yes' if d.status.get('pc_connected') else 'no' }}</span></div>
 
-  <form method="post" action="{{ url_for('set_brightness', name=d.name) }}" class="row">
+  <form method="post" action="{{ url_for('set_brightness', device_id=d.device_id) }}" class="row">
     <label>Brightness
       <input type="range" min="0" max="15" name="level" value="{{ d.level }}"
              oninput="this.nextElementSibling.textContent=this.value">
@@ -235,7 +254,7 @@ a{color:#6fa3ff;text-decoration:none}
     <input type="submit" value="Set">
   </form>
 
-  <form method="post" action="{{ url_for('update_firmware', name=d.name) }}" enctype="multipart/form-data" class="row">
+  <form method="post" action="{{ url_for('update_firmware', device_id=d.device_id) }}" enctype="multipart/form-data" class="row">
     <input type="file" name="firmware" accept=".bin" required>
     <input type="submit" value="Push update">
   </form>
@@ -246,8 +265,8 @@ a{color:#6fa3ff;text-decoration:none}
   <div class="row"><span style="color:#97a1b0;font-size:13px">Device ID: {{ d.device_id }}</span></div>
   {% endif %}
 
-  <form method="post" action="{{ url_for('factory_reset', name=d.name) }}" class="row"
-        onsubmit="return confirm('Factory reset {{ d.name }}? This wipes all saved settings (WiFi, relay, brightness) and the device will restart in hotspot mode.')">
+  <form method="post" action="{{ url_for('factory_reset', device_id=d.device_id) }}" class="row"
+        onsubmit='return confirm({{ ("Factory reset " ~ d.name ~ "? This wipes all saved settings (WiFi, relay, brightness) and the device will restart in hotspot mode.")|tojson }})'>
     <span style="color:#97a1b0;font-size:13px">Erase all settings &amp; re-enter setup mode</span>
     <input type="submit" value="Factory reset" style="background:#e06060;color:#fff">
   </form>
@@ -267,7 +286,7 @@ def index():
     devices = load_devices()
     for d in devices:
         d["status"] = relay_status(d)
-        d["msg"] = request.args.get(f"msg_{d['name']}", "")
+        d["msg"] = request.args.get(f"msg_{d['device_id']}", "")
         d["level"] = 8  # fallback if the device can't be reached for its real level
         if d["status"].get("device_connected"):
             try:
@@ -280,21 +299,46 @@ def index():
         PAGE,
         devices=devices,
         discovery_enabled=bool(ADMIN_SECRET),
+        max_name_len=MAX_NAME_LEN,
         added=added,
     )
 
 
-@app.route("/device/<name>/brightness", methods=["POST"])
-def set_brightness(name):
-    device = find_device(name)
+@app.route("/device/<device_id>/rename", methods=["POST"])
+def rename_device(device_id):
+    """Change one device's display label. Touches that device's "name" and nothing else -- not device_id, token,
+    relay_host, lan_host, web_ui_url, and not any other device."""
+    new_name = clean_name(request.form.get("name", ""))
+    if not new_name:
+        msg = "Rename failed: the name can't be empty."
+    elif len(new_name) > MAX_NAME_LEN:
+        msg = f"Rename failed: keep it to {MAX_NAME_LEN} characters or fewer."
+    else:
+        # Same lock as reconcile(): it loads, edits and saves this file in the background, and a save from there
+        # that began before this one would otherwise put the old name back.
+        with _reconcile_lock:
+            devices = load_devices()
+            target = next((d for d in devices if d["device_id"] == device_id), None)
+            if target is None:
+                abort(404)
+            if target.get("name") != new_name:
+                target["name"] = new_name
+                save_devices(devices)
+        msg = f"Renamed to {new_name}."
+    return redirect(url_for("index", **{f"msg_{device_id}": msg}))
+
+
+@app.route("/device/<device_id>/brightness", methods=["POST"])
+def set_brightness(device_id):
+    device = find_device(device_id)
     level = int(request.form.get("level", 8))
     ack = asyncio.run(_ctl_send(device, {"type": "set_brightness", "level": level}))
-    return redirect(url_for("index", **{f"msg_{name}": f"Brightness: {ack}"}))
+    return redirect(url_for("index", **{f"msg_{device_id}": f"Brightness: {ack}"}))
 
 
-@app.route("/device/<name>/update", methods=["POST"])
-def update_firmware(name):
-    device = find_device(name)
+@app.route("/device/<device_id>/update", methods=["POST"])
+def update_firmware(device_id):
+    device = find_device(device_id)
     f = request.files["firmware"]
     with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tmp:
         f.save(tmp.name)
@@ -303,17 +347,17 @@ def update_firmware(name):
         ack = asyncio.run(_push_ota(device, tmp_path))
     finally:
         os.unlink(tmp_path)
-    return redirect(url_for("index", **{f"msg_{name}": f"Update: {ack}"}))
+    return redirect(url_for("index", **{f"msg_{device_id}": f"Update: {ack}"}))
 
 
-@app.route("/device/<name>/factory_reset", methods=["POST"])
-def factory_reset(name):
-    device = find_device(name)
+@app.route("/device/<device_id>/factory_reset", methods=["POST"])
+def factory_reset(device_id):
+    device = find_device(device_id)
     try:
         ack = asyncio.run(_ctl_send(device, {"type": "factory_reset"}, timeout=10.0))
     except Exception as e:
         ack = {"ok": False, "message": str(e)}
-    return redirect(url_for("index", **{f"msg_{name}": f"Factory reset: {ack}"}))
+    return redirect(url_for("index", **{f"msg_{device_id}": f"Factory reset: {ack}"}))
 
 
 if __name__ == "__main__":
