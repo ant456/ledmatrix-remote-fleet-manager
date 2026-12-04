@@ -226,9 +226,19 @@ def provision(device: dict, seed_from: Optional[Path] = None, port: Optional[int
 
 # -- running --------------------------------------------------------------------------------------
 
+#: Extra environment for every instance process, set by app.py at startup: guest mode, the admin password hash and
+#: the cookie settings (see "Login" there and web_interface/auth.py in the LEDMatrix checkout).
+EXTRA_ENV: Dict[str, str] = {}
+
+
 def env_for(device_id: str, port: int) -> Dict[str, str]:
     d = instance_dir(device_id)
     env = os.environ.copy()
+    # The Fleet Manager's own settings never reach an instance: FLEET_ADMIN_PASSWORD, FLEET_SESSION_SECRET and
+    # FLEET_ADMIN_SECRET (the relay's) are credentials, and an instance runs third-party plugin code.
+    for key in [k for k in env if k.upper().startswith("FLEET_")]:
+        del env[key]
+    env.update(EXTRA_ENV)
     env.update({
         "LEDMATRIX_CONFIG_PATH": str(d / "config.json"),
         "LEDMATRIX_DATA_DIR": str(d / "data"),

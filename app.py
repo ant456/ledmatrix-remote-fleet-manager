@@ -8,26 +8,206 @@ device's own LEDMatrix instance for full plugin/content configuration
 (deliberately not reimplemented here -- see the project plan).
 
 Run: python app.py  (serves http://localhost:5050)
+First time: python app.py set-password   (the page is locked until a password exists)
+
+This page is meant to be reachable from the internet (Cloudflare Tunnel), so every route
+except /login needs the admin password. See "Login" below.
 """
 import asyncio
+import functools
+import getpass
+import hashlib
+import hmac
 import json
 import logging
 import os
+import re
+import secrets
+import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import requests
 import websockets
-from flask import Flask, abort, redirect, render_template_string, request, url_for
+from flask import Flask, abort, redirect, render_template_string, request, session, url_for
+from werkzeug.security import generate_password_hash
 
 import instances
 
-app = Flask(__name__)
+# static_folder=None: there is no static folder, and a /static route would be one more endpoint to reason about.
+app = Flask(__name__, static_folder=None)
 log = logging.getLogger("fleet-manager")
-DEVICES_PATH = Path(__file__).resolve().parent / "devices.json"
+HERE = Path(__file__).resolve().parent
+DEVICES_PATH = HERE / "devices.json"
 RELAY_HOST = os.environ.get("RELAY_HOST", "ledmatrix-relay.narberthfire.workers.dev")
+
+
+# -- Login ----------------------------------------------------------------------------------------------------
+#
+# One shared admin password (a one-user household tool, not an account system).
+#   FLEET_ADMIN_PASSWORD env var, else fleet-manager/admin_password.txt (gitignored). `python app.py set-password`
+#   writes the file. Read once at startup: restart to change it. Without a password, nothing can log in.
+# Sessions are signed cookies. The signing key is persisted in fleet-manager/session_secret.txt (gitignored; or
+#   FLEET_SESSION_SECRET) so logins survive a restart, and is mixed with the password, so changing the password
+#   signs everyone out.
+# Cookie: SameSite=Lax, HttpOnly, host-only by default. Set FLEET_COOKIE_DOMAIN=.example.com when Fleet Manager and
+#   the per-device pages are subdomains of one domain: they then share one cookie (same name, same key, which
+#   instances.py hands to every instance) and one login covers all of them. FLEET_COOKIE_SECURE=1 once you are on
+#   https (Cloudflare Tunnel), so the cookie is never sent in the clear.
+
+MIN_PASSWORD_LEN = 8
+ADMIN_PASSWORD_PATH = HERE / "admin_password.txt"
+SESSION_SECRET_PATH = HERE / "session_secret.txt"
+LOGIN_ATTEMPTS = 5          # wrong passwords allowed per client...
+LOGIN_WINDOW_S = 60         # ...per this many seconds
+SESSION_DAYS = 30
+
+
+def _truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _load_admin_password() -> str:
+    """The admin password, or "" when none is configured (or it is too short to be one)."""
+    pw = os.environ.get("FLEET_ADMIN_PASSWORD", "")
+    if not pw:
+        try:
+            pw = ADMIN_PASSWORD_PATH.read_text(encoding="utf-8").rstrip("\r\n")
+        except OSError:
+            pw = ""
+    if pw and len(pw) < MIN_PASSWORD_LEN:
+        log.error("The admin password is shorter than %d characters, so it is ignored; logins are disabled.",
+                  MIN_PASSWORD_LEN)
+        return ""
+    return pw
+
+
+def _load_session_secret() -> str:
+    """The persistent base for signing session cookies; created on first start."""
+    env = os.environ.get("FLEET_SESSION_SECRET", "").strip()
+    if env:
+        return env
+    try:
+        value = SESSION_SECRET_PATH.read_text(encoding="utf-8").strip()
+        if value:
+            return value
+    except OSError:
+        pass
+    value = secrets.token_hex(32)
+    SESSION_SECRET_PATH.write_text(value + "\n", encoding="utf-8")
+    return value
+
+
+ADMIN_PASSWORD = _load_admin_password()
+_SESSION_SECRET = _load_session_secret()
+COOKIE_DOMAIN = os.environ.get("FLEET_COOKIE_DOMAIN", "").strip()
+
+
+def _derive(purpose: str) -> str:
+    """A signing key for one purpose, bound to the persistent secret AND the current password."""
+    return hmac.new(_SESSION_SECRET.encode("utf-8"), f"{purpose}|{ADMIN_PASSWORD}".encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
+app.secret_key = _derive("shared" if COOKIE_DOMAIN else "fleet")
+app.config.update(
+    SESSION_COOKIE_NAME="ledmatrix_session" if COOKIE_DOMAIN else "fleet_session",
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SECURE=_truthy("FLEET_COOKIE_SECURE"),
+    PERMANENT_SESSION_LIFETIME=SESSION_DAYS * 24 * 3600,
+)
+if COOKIE_DOMAIN:
+    app.config["SESSION_COOKIE_DOMAIN"] = COOKIE_DOMAIN
+
+# What every LEDMatrix instance this Fleet Manager starts is told (see instances.env_for). Always guest mode, so
+# an instance is fail-closed even with no password yet: visitors get only the customer pages. The password is
+# passed as a salted hash, never in the clear; the cookie key is the shared one, so (with FLEET_COOKIE_DOMAIN)
+# a login here is a login there.
+instances.EXTRA_ENV.update({
+    "LEDMATRIX_GUEST_MODE": "1",
+    # Per the owner's choice recipients may install/uninstall anything ("all"). "store" limits them to the curated
+    # Plugin Store (no GitHub URL, custom repos or .star upload); "none" makes plugin changes admin-only.
+    "LEDMATRIX_GUEST_INSTALLS": os.environ.get("FLEET_GUEST_INSTALLS", "all"),
+})
+if ADMIN_PASSWORD:
+    instances.EXTRA_ENV.update({
+        "LEDMATRIX_ADMIN_PASSWORD_HASH": generate_password_hash(ADMIN_PASSWORD),
+        "LEDMATRIX_SESSION_SECRET": _derive("shared"),
+    })
+if COOKIE_DOMAIN:
+    instances.EXTRA_ENV["LEDMATRIX_COOKIE_DOMAIN"] = COOKIE_DOMAIN
+if _truthy("FLEET_COOKIE_SECURE"):
+    instances.EXTRA_ENV["LEDMATRIX_COOKIE_SECURE"] = "1"
+
+_LOOPBACK = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+_failures: dict = {}
+_failures_lock = threading.Lock()
+
+
+def _client_ip() -> str:
+    """The visitor's address. Behind the tunnel every request comes from 127.0.0.1 (cloudflared on this PC), so a
+    Cloudflare header is believed only on a loopback connection: anyone else could send it themselves."""
+    ip = request.remote_addr or ""
+    if ip in _LOOPBACK:
+        forwarded = request.headers.get("CF-Connecting-IP", "").strip()
+        if forwarded:
+            return forwarded
+    return ip
+
+
+def _rate_limited() -> bool:
+    now = time.monotonic()
+    with _failures_lock:
+        recent = [t for t in _failures.get(_client_ip(), []) if now - t < LOGIN_WINDOW_S]
+        _failures[_client_ip()] = recent
+        return len(recent) >= LOGIN_ATTEMPTS
+
+
+def _note_failure() -> None:
+    with _failures_lock:
+        _failures.setdefault(_client_ip(), []).append(time.monotonic())
+
+
+def _safe_next(target) -> str:
+    """``target`` if it is a path on this server to return to after login, else "/"."""
+    if not isinstance(target, str) or not target.startswith("/") or target.startswith("//"):
+        return "/"
+    for candidate in (target, unquote(target)):
+        if candidate.startswith("//") or "\\" in candidate or any(ord(c) < 32 or ord(c) == 127 for c in candidate):
+            return "/"
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc or parts.path.rstrip("/") in ("/login", "/logout"):
+        return "/"
+    return target
+
+
+# The flag web_interface/auth.py (the LEDMatrix instances) puts in its session cookie. With FLEET_COOKIE_DOMAIN the
+# cookie is shared and signed with one key, so a login on an instance's page counts here too, and this login
+# counts there: we set and accept both flags.
+INSTANCE_SESSION_FLAG = "ledmatrix_auth"
+
+
+def _logged_in() -> bool:
+    if not ADMIN_PASSWORD:
+        return False
+    if session.get("admin") is True:
+        return True
+    return bool(COOKIE_DOMAIN) and session.get(INSTANCE_SESSION_FLAG) is True
+
+
+def require_admin(view):
+    """Redirect to the login form unless this browser has logged in. Wraps every route but /login and /logout."""
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if not _logged_in():
+            back = request.full_path.rstrip("?") if request.method == "GET" else "/"
+            return redirect(url_for("login", next=_safe_next(back)))
+        return view(*args, **kwargs)
+    return wrapper
 
 
 def _load_admin_secret() -> str:
@@ -59,10 +239,67 @@ def load_devices() -> list:
 
 
 def save_devices(devices: list) -> None:
+    # Keep any other top-level settings in the file (public_url_template): only "devices" is ours to rewrite.
+    try:
+        extras = {k: v for k, v in json.loads(DEVICES_PATH.read_text()).items() if k != "devices"}
+    except (OSError, ValueError, AttributeError):
+        extras = {}
     # Write-then-rename, so a crash mid-write can never leave a truncated devices.json (it holds every token).
     tmp = DEVICES_PATH.with_name(DEVICES_PATH.name + ".tmp")
-    tmp.write_text(json.dumps({"devices": devices}, indent=2) + "\n")
+    tmp.write_text(json.dumps({**extras, "devices": devices}, indent=2) + "\n")
     os.replace(tmp, DEVICES_PATH)
+
+
+# -- The link to hand to a gift recipient ----------------------------------------------------------------------
+
+def _public_url_template() -> str:
+    """FLEET_PUBLIC_URL_TEMPLATE, else "public_url_template" in devices.json. "" when neither is set.
+
+    e.g. "https://{device_id}.example.com/". Placeholders: {device_id}, {short_id} (its first 8 characters),
+    {name} (the device name as a lowercase hostname-safe slug) and {port} (that device's instance port).
+    """
+    template = os.environ.get("FLEET_PUBLIC_URL_TEMPLATE", "").strip()
+    if template:
+        return template
+    try:
+        return str(json.loads(DEVICES_PATH.read_text()).get("public_url_template") or "").strip()
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _name_slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+
+
+def _instance_port(device: dict):
+    meta = instances._read_meta(device["device_id"]) or {}
+    if meta.get("port"):
+        return meta["port"]
+    match = re.search(r":(\d+)/?$", device.get("web_ui_url") or "")
+    return int(match.group(1)) if match else ""
+
+
+def public_url(device: dict, template: str = None) -> str:
+    """The URL to give this device's recipient, or "" when there is none or it is not a web address.
+
+    A device's own "public_url" in devices.json wins over the template: use it for a hostname that cannot be derived
+    from the device (a subdomain you chose by hand). It is held to the same rule: plain http(s) only.
+    """
+    explicit = str(device.get("public_url") or "").strip()
+    if explicit:
+        return explicit if re.match(r"^https?://[^\s]+$", explicit) else ""
+    template = _public_url_template() if template is None else template
+    if not template:
+        return ""
+    device_id = device["device_id"]
+    values = {"device_id": device_id, "short_id": device_id[:8],
+              "name": _name_slug(device.get("name", "")) or device_id[:8], "port": _instance_port(device)}
+    try:
+        url = template.format_map(values)
+    except (KeyError, IndexError, ValueError, AttributeError):
+        return ""
+    # Only ever http(s): this ends up in an href, and a template typo must not become a javascript: link.
+    return url if re.match(r"^https?://[^\s]+$", url) else ""
 
 
 REMOVED_PATH = Path(__file__).resolve().parent / "removed_devices.json"
@@ -254,8 +491,14 @@ a{color:#6fa3ff;text-decoration:none}
 .removed form{display:flex;justify-content:space-between;align-items:center;margin:6px 0}
 .removed input[type=submit]{background:#2a313c;color:#e8ebf0;font-weight:500;padding:5px 12px}
 .danger{background:transparent!important;color:#e06060!important;border:1px solid #5a2a2a!important;font-weight:500!important}
+.linkrow{margin:10px 0}
+.linkbox{display:flex;gap:8px}
+.linkbox input{flex:1;min-width:0;background:#10141a;color:#e8ebf0;border:1px solid #2a313c;border-radius:6px;padding:7px 8px;font:13px ui-monospace,monospace}
+.copybtn{background:#2a313c;color:#e8ebf0;font-weight:500}
+.topbar{display:flex;justify-content:space-between;align-items:center;max-width:520px}
+code{background:#10141a;padding:1px 5px;border-radius:4px;font-size:12px}
 </style></head><body>
-<h1>LEDMatrix Remote &mdash; Fleet Manager</h1>
+<div class="topbar"><h1>LEDMatrix Remote &mdash; Fleet Manager</h1><a href="{{ url_for('logout') }}">Log out</a></div>
 {% if notice %}<div class="notice">{{ notice }}</div>{% endif %}
 <div class="msg" style="margin-bottom:16px">
   {% if discovery_enabled %}
@@ -299,6 +542,22 @@ a{color:#6fa3ff;text-decoration:none}
   <div class="row"><span style="color:#97a1b0;font-size:13px">Device ID: {{ d.device_id }}</span></div>
   {% endif %}
 
+  <div class="linkrow">
+    <div class="msg" style="margin:0 0 4px">Link for this device's owner (no login; plugins and their settings only)</div>
+    {% if d.public_url %}
+    <div class="linkbox">
+      <input type="text" readonly value="{{ d.public_url }}" aria-label="Customer link for {{ d.name }}"
+             onfocus="this.select()">
+      <button type="button" class="copybtn" data-copy="{{ d.public_url }}">Copy</button>
+    </div>
+    {% elif public_template_set %}
+    <div class="msg">The link template does not produce a web address for this device; check it.</div>
+    {% else %}
+    <div class="msg">Not set up yet. Put <code>"public_url_template": "https://{device_id}.example.com/"</code> in
+      devices.json (or set FLEET_PUBLIC_URL_TEMPLATE) once your domain is live.</div>
+    {% endif %}
+  </div>
+
   <form method="post" action="{{ url_for('factory_reset', device_id=d.device_id) }}" class="row"
         onsubmit='return confirm({{ ("Factory reset " ~ d.name ~ "? This wipes all saved settings (WiFi, relay, brightness) and the device will restart in hotspot mode.")|tojson }})'>
     <span style="color:#97a1b0;font-size:13px">Erase all settings &amp; re-enter setup mode</span>
@@ -325,17 +584,113 @@ a{color:#6fa3ff;text-decoration:none}
   {% endfor %}
 </div>
 {% endif %}
+<script>
+document.addEventListener('click', function (e) {
+  var btn = e.target.closest('.copybtn');
+  if (!btn) return;
+  var text = btn.getAttribute('data-copy');
+  var done = function (ok) {
+    var old = btn.getAttribute('data-label') || btn.textContent;
+    btn.setAttribute('data-label', old);
+    btn.textContent = ok ? 'Copied!' : 'Press Ctrl+C';
+    setTimeout(function () { btn.textContent = old; }, 1800);
+  };
+  var fallback = function () {            // plain-http pages have no navigator.clipboard
+    var box = btn.parentNode.querySelector('input');
+    box.focus(); box.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) {}
+    done(ok);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+  } else {
+    fallback();
+  }
+});
+</script>
 </body></html>
 """
 
 
+LOGIN_PAGE = """
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Log in - LEDMatrix Remote</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;background:#10141a;color:#e8ebf0;margin:0;padding:24px}
+.card{background:#181d25;border:1px solid #2a313c;border-radius:10px;padding:22px;max-width:360px;margin:12vh auto 0}
+h1{font-size:20px;margin:0 0 14px}
+input[type=password]{width:100%;box-sizing:border-box;background:#10141a;color:#e8ebf0;border:1px solid #2a313c;border-radius:6px;padding:10px;font:inherit;margin:6px 0 14px}
+button{width:100%;background:#6fa3ff;color:#06101f;border:0;border-radius:6px;padding:10px 14px;font-weight:600;cursor:pointer}
+.err{background:#2a1d1d;border:1px solid #5a2a2a;border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:14px}
+</style></head><body>
+<form class="card" method="post" action="{{ url_for('login') }}">
+  <h1>LEDMatrix Remote &mdash; Fleet Manager</h1>
+  {% if error %}<div class="err" role="alert">{{ error }}</div>{% endif %}
+  <input type="hidden" name="next" value="{{ next_path }}">
+  <label for="password">Admin password</label>
+  <input type="password" id="password" name="password" autocomplete="current-password" autofocus required>
+  <button type="submit">Log in</button>
+</form></body></html>
+"""
+
+
+@app.after_request
+def _no_store(response):
+    # Pages here list device tokens' owners and controls: never let a browser or proxy keep a copy,
+    # and never allow this page to be framed by another site.
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    next_path = _safe_next(request.values.get("next", "/"))
+    if not ADMIN_PASSWORD:
+        return render_template_string(
+            LOGIN_PAGE, next_path=next_path,
+            error="No admin password is set, so nobody can log in. On the PC running this, "
+                  "run: python app.py set-password"), 503
+    if request.method == "GET":
+        if _logged_in():
+            return redirect(next_path)
+        return render_template_string(LOGIN_PAGE, next_path=next_path, error=None)
+    if _rate_limited():
+        log.warning("Too many failed Fleet Manager logins from %s", _client_ip())
+        return render_template_string(
+            LOGIN_PAGE, next_path=next_path, error="Too many wrong passwords. Wait a minute and try again."), 429
+    given = request.form.get("password", "")
+    if hmac.compare_digest(given.encode("utf-8"), ADMIN_PASSWORD.encode("utf-8")):
+        session.clear()
+        session["admin"] = True
+        if COOKIE_DOMAIN:
+            session[INSTANCE_SESSION_FLAG] = True
+        session.permanent = True
+        log.info("Fleet Manager login from %s", _client_ip())
+        return redirect(next_path)
+    _note_failure()
+    log.warning("Failed Fleet Manager login from %s", _client_ip())
+    return render_template_string(LOGIN_PAGE, next_path=next_path, error="That password is not right."), 401
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+
 @app.route("/")
+@require_admin
 def index():
     # Auto-discover new devices and make sure each has a running LEDMatrix instance (see reconcile()).
     added = reconcile()
 
     devices = load_devices()
+    template = _public_url_template()
     for d in devices:
+        d["public_url"] = public_url(d, template)
         d["status"] = relay_status(d)
         d["msg"] = request.args.get(f"msg_{d['device_id']}", "")
         d["level"] = 8  # fallback if the device can't be reached for its real level
@@ -350,6 +705,7 @@ def index():
         PAGE,
         devices=devices,
         discovery_enabled=bool(ADMIN_SECRET),
+        public_template_set=bool(template),
         max_name_len=MAX_NAME_LEN,
         added=added,
         notice=request.args.get("notice", ""),
@@ -360,6 +716,7 @@ def index():
 
 
 @app.route("/device/<device_id>/rename", methods=["POST"])
+@require_admin
 def rename_device(device_id):
     """Change one device's display label. Touches that device's "name" and nothing else -- not device_id, token,
     relay_host, lan_host, web_ui_url, and not any other device."""
@@ -384,6 +741,7 @@ def rename_device(device_id):
 
 
 @app.route("/device/<device_id>/remove", methods=["POST"])
+@require_admin
 def remove_device(device_id):
     """Take a device out of the Fleet Manager: forget it, stop its LEDMatrix instance and archive that instance.
 
@@ -419,6 +777,7 @@ def remove_device(device_id):
 
 
 @app.route("/removed/<device_id>/restore", methods=["POST"])
+@require_admin
 def restore_device(device_id):
     """Undo a removal: forget that the device was removed, so the next reconcile adds it back from the relay."""
     with _reconcile_lock:
@@ -443,6 +802,7 @@ def restore_device(device_id):
 
 
 @app.route("/device/<device_id>/brightness", methods=["POST"])
+@require_admin
 def set_brightness(device_id):
     device = find_device(device_id)
     level = int(request.form.get("level", 8))
@@ -451,6 +811,7 @@ def set_brightness(device_id):
 
 
 @app.route("/device/<device_id>/update", methods=["POST"])
+@require_admin
 def update_firmware(device_id):
     device = find_device(device_id)
     f = request.files["firmware"]
@@ -465,6 +826,7 @@ def update_firmware(device_id):
 
 
 @app.route("/device/<device_id>/factory_reset", methods=["POST"])
+@require_admin
 def factory_reset(device_id):
     device = find_device(device_id)
     try:
@@ -474,6 +836,29 @@ def factory_reset(device_id):
     return redirect(url_for("index", **{f"msg_{device_id}": f"Factory reset: {ack}"}))
 
 
+def set_password_cli() -> int:
+    """`python app.py set-password`: write admin_password.txt (the file is gitignored). Restart to apply it."""
+    pw = getpass.getpass("New admin password: ")
+    if len(pw) < MIN_PASSWORD_LEN:
+        print(f"Use at least {MIN_PASSWORD_LEN} characters.")
+        return 1
+    if pw != pw.strip():
+        print("The password cannot start or end with a space.")
+        return 1
+    if getpass.getpass("Again: ") != pw:
+        print("They do not match.")
+        return 1
+    ADMIN_PASSWORD_PATH.write_text(pw + "\n", encoding="utf-8")
+    print(f"Saved to {ADMIN_PASSWORD_PATH}. Restart the Fleet Manager to use it. Each device's LEDMatrix instance "
+          f"learns the password when it is started, so a running instance keeps the old one until it is restarted.")
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "set-password":
+        sys.exit(set_password_cli())
+    if not ADMIN_PASSWORD:
+        print("WARNING: no admin password is set, so the Fleet Manager cannot be used (every page redirects to a "
+              "login that cannot succeed). Run: python app.py set-password", file=sys.stderr)
     threading.Thread(target=_reconcile_forever, name="reconcile", daemon=True).start()
     app.run(host="0.0.0.0", port=5050, debug=False)

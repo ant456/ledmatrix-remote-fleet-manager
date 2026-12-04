@@ -28,6 +28,48 @@ Serves `http://localhost:5050` — reachable from any device on your LAN at
 `devices.json` holds real device tokens — it's gitignored; `devices.json.example`
 is the template.
 
+## Login (required before this goes on the internet)
+
+Every page needs the admin password; there is one shared password (this is a one-person household tool).
+
+```powershell
+.\.venv\Scripts\python.exe app.py set-password     # writes admin_password.txt (gitignored), min 8 characters
+.\.venv\Scripts\python.exe app.py                  # restart to pick up a new password
+```
+
+Or set `FLEET_ADMIN_PASSWORD` instead of the file. Until a password exists the page is locked (every route
+redirects to a login that cannot succeed). Sessions are signed cookies (`SameSite=Lax`, `HttpOnly`, 30 days); the
+signing key is kept in `session_secret.txt` (gitignored) so logins survive a restart, and changing the password
+signs everyone out. Wrong passwords are limited to 5 a minute per visitor.
+
+| Setting | Meaning |
+|---|---|
+| `FLEET_COOKIE_SECURE=1` | Set once you reach it over `https://` (the Cloudflare Tunnel), so the cookie is never sent in the clear. |
+| `FLEET_COOKIE_DOMAIN=.example.com` | Only if Fleet Manager and the per-device pages are subdomains of one domain: one login then covers all of them. Leave unset otherwise (host-only cookie, separate logins). |
+| `FLEET_GUEST_INSTALLS` | What a recipient may do about plugins: `all` (default: install, uninstall, update, install from a GitHub URL), `store` (curated Plugin Store only) or `none`. |
+
+## Links for gift recipients
+
+Each device card shows the address to hand to that device's owner, with a Copy button. It comes from one template,
+set once your domain and tunnel are live, either in `devices.json` (kept when the file is rewritten):
+
+```json
+{ "public_url_template": "https://{device_id}.example.com/", "devices": [ ... ] }
+```
+
+or as `FLEET_PUBLIC_URL_TEMPLATE`. Placeholders: `{device_id}`, `{short_id}` (first 8 characters), `{name}` (the device
+name as a hostname-safe slug) and `{port}` (that device's instance port). Only `http(s)://` results are shown.
+
+That link needs no login and opens only the **customer** view of the device's own LEDMatrix page: Overview and the Plugin
+Manager (browse the store, configure installed plugins). Settings, Logs, Config Editor, backups, Wi-Fi and every system
+action (update, restart, reboot, shutdown) are admin-only: visiting one shows the login form, and the server refuses the
+request without the admin password whatever the page shows. Every instance the Fleet Manager starts runs this way
+(`LEDMATRIX_GUEST_MODE=1`), including before a password has been set.
+
+**Not covered:** an instance you start by hand (such as the one on port 5000) is not in guest mode unless you set the same
+`LEDMATRIX_GUEST_MODE` / `LEDMATRIX_ADMIN_PASSWORD_HASH` variables for it. Don't point a tunnel at it until you have.
+A plugin's own web portal (the "Open Portal" link, its own port) is a separate server with its own rules.
+
 ## Auto-discovery
 
 Devices running firmware that self-registers with the relay are added to

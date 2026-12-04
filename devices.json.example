@@ -1,4 +1,5 @@
 {
+  "public_url_template": "https://{device_id}.example.com/",
   "devices": [
     {
       "name": "Example Device",

@@ -4,3 +4,5 @@ devices.json
 admin_secret.txt
 *.log
 removed_devices.json
+admin_password.txt
+session_secret.txt
