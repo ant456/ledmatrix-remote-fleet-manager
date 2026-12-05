@@ -33,7 +33,9 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -383,6 +385,60 @@ def archive(device_id: str) -> Optional[Path]:
                     raise
                 time.sleep(0.5)  # a just-killed process can hold its files for a moment
         return None
+
+
+#: What archive() appends to a device id: -YYYYMMDD-HHMMSS, plus -2, -3... for removals within one second.
+_ARCHIVE_SUFFIX = r"-\d{8}-\d{6}(?:-\d+)?"
+
+
+def archived_folders(device_id: str) -> list:
+    """The folders under instances/_removed/ that archive() made for exactly this device, oldest first.
+
+    Matched by the full archive name, not by a ``<device_id>-*`` glob: ids may contain "-", so that glob for "abc"
+    would also catch the archives of a different device called "abc-def". Symlinks are ignored, never followed.
+    """
+    if not valid_device_id(device_id):
+        raise ValueError(f"not a valid device id: {device_id!r}")
+    root = INSTANCES_DIR / "_removed"
+    if not root.is_dir():
+        return []
+    pattern = re.compile(re.escape(device_id) + _ARCHIVE_SUFFIX)
+    return sorted(p for p in root.iterdir() if pattern.fullmatch(p.name) and p.is_dir() and not p.is_symlink())
+
+
+def _make_writable_and_retry(func, path, _exc) -> None:
+    # rmtree cannot delete a read-only file on Windows, and a plugin's .git folder is full of them.
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _rmtree(path: Path) -> None:
+    kwargs = {"onexc": _make_writable_and_retry} if sys.version_info >= (3, 12) else {"onerror": _make_writable_and_retry}
+    for attempt in range(4):
+        try:
+            shutil.rmtree(path, **kwargs)
+            return
+        except OSError:
+            if attempt == 3:
+                raise
+            time.sleep(0.5)  # a just-stopped process can hold its files for a moment
+
+
+def delete_archives(device_id: str) -> tuple:
+    """Permanently delete every archived instance folder of this device. Returns (deleted names, failures).
+
+    ``failures`` is a list of (name, reason). One folder failing does not stop the others: the caller keeps the
+    device listed as removed while anything is left, so the delete can be tried again.
+    """
+    with _lock:
+        deleted, failures = [], []
+        for folder in archived_folders(device_id):
+            try:
+                _rmtree(folder)
+                deleted.append(folder.name)
+            except OSError as e:
+                failures.append((folder.name, str(e)))
+        return deleted, failures
 
 
 # -- the one call the Fleet Manager makes ---------------------------------------------------------

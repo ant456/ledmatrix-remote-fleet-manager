@@ -488,7 +488,9 @@ a{color:#6fa3ff;text-decoration:none}
 .notice{background:#1d2a3a;border:1px solid #2f4a6b;border-radius:8px;padding:10px 14px;margin-bottom:16px;max-width:520px;font-size:14px}
 .removed{max-width:520px;margin-top:28px;padding-top:12px;border-top:1px solid #2a313c}
 .removed h3{font-size:15px;color:#97a1b0;margin:0 0 6px}
-.removed form{display:flex;justify-content:space-between;align-items:center;margin:6px 0}
+.removed-row{display:flex;align-items:center;gap:8px;margin:6px 0}
+.removed-row form:first-child{flex:1}
+.removed form{display:flex;justify-content:space-between;align-items:center;margin:0}
 .removed input[type=submit]{background:#2a313c;color:#e8ebf0;font-weight:500;padding:5px 12px}
 .danger{background:transparent!important;color:#e06060!important;border:1px solid #5a2a2a!important;font-weight:500!important}
 .linkrow{margin:10px 0}
@@ -577,10 +579,16 @@ code{background:#10141a;padding:1px 5px;border-radius:4px;font-size:12px}
 <div class="removed">
   <h3>Removed devices</h3>
   {% for r in removed %}
-  <form method="post" action="{{ url_for('restore_device', device_id=r.device_id) }}">
-    <span>{{ r.name }} <span style="color:#97a1b0;font-size:12px">({{ r.device_id[:8] }}, removed {{ r.removed_at }})</span></span>
-    <input type="submit" value="Restore">
-  </form>
+  <div class="removed-row">
+    <form method="post" action="{{ url_for('restore_device', device_id=r.device_id) }}">
+      <span>{{ r.name }} <span style="color:#97a1b0;font-size:12px">({{ r.device_id[:8] }}, removed {{ r.removed_at }})</span></span>
+      <input type="submit" value="Restore">
+    </form>
+    <form method="post" action="{{ url_for('delete_removed_device', device_id=r.device_id) }}"
+          onsubmit='return confirm({{ ("Permanently delete all of " ~ r.name ~ "'s saved settings and plugins? This cannot be undone. The device itself is not affected.")|tojson }})'>
+      <input type="submit" value="Delete permanently" style="background:#e06060;color:#fff">
+    </form>
+  </div>
   {% endfor %}
 </div>
 {% endif %}
@@ -798,6 +806,41 @@ def restore_device(device_id):
         msg = f"Restored {name or device_id}. It has a fresh LEDMatrix instance; the old one is still in instances/_removed."
     else:
         msg = f"{name or device_id} will reappear as soon as the relay lists it."
+    return redirect(url_for("index", notice=msg))
+
+
+@app.route("/removed/<device_id>/delete", methods=["POST"])
+@require_admin
+def delete_removed_device(device_id):
+    """Permanently delete a removed device's archived settings and plugins, and forget that it was removed.
+
+    Only for a device that is in the Removed list, like restore_device. Deletes every instances/_removed/<device_id>-*
+    archive (see instances.archived_folders for exactly which), then drops the entry, so it leaves the list and
+    Restore is no longer possible. The relay registration and the token are not touched, and neither is the device.
+    """
+    if not instances.valid_device_id(device_id):
+        abort(404)
+    with _reconcile_lock:
+        removed = load_removed()
+        entry = removed.get(device_id)
+        if not isinstance(entry, dict):
+            abort(404)
+        name = entry.get("name") or device_id
+        deleted, failures = instances.delete_archives(device_id)
+        if failures:
+            # Keep the entry: it is the only way back to this screen to try again. Some folders may already be gone.
+            log.error("could not fully delete the archives of %s: %s", device_id, failures)
+            msg = (f"Could not delete everything saved for {name} ({len(deleted)} of {len(deleted) + len(failures)} "
+                   f"folders removed; {failures[0][1]}). It is still listed under Removed devices: close anything "
+                   f"using those folders and try again.")
+            return redirect(url_for("index", notice=msg))
+        removed.pop(device_id)
+        save_removed(removed)
+    count = f"{len(deleted)} saved folder{'s' if len(deleted) != 1 else ''}" if deleted else "no saved folders"
+    msg = f"Permanently deleted {name} ({count}). The device itself was not touched."
+    if instances.instance_dir(device_id).exists():
+        # The earlier removal could not archive it (see remove_device), so it was never in _removed.
+        msg += f" Note: instances/{device_id} still exists (it could not be archived earlier); delete it by hand."
     return redirect(url_for("index", notice=msg))
 
 

@@ -146,6 +146,17 @@ class LoginTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(headers["X-Frame-Options"], "DENY")
 
+    def test_no_password_configured_means_nothing_can_log_in(self):
+        with mock.patch.object(fleet, "ADMIN_PASSWORD", ""):
+            client = fleet.app.test_client()
+            self.assertEqual(client.post("/login", data={"password": ""}).status_code, 503)
+            self.assertEqual(client.post("/login", data={"password": "anything"}).status_code, 503)
+            self.assertEqual(client.get("/").status_code, 302)
+            self.assertIn(b"set-password", client.get("/login").data)
+
+    def test_a_short_password_is_refused_at_startup(self):
+        with mock.patch.dict(os.environ, {"FLEET_ADMIN_PASSWORD": "short"}):
+            self.assertEqual(fleet._load_admin_password(), "")
 
 
 class CustomerLinkTests(unittest.TestCase):
@@ -210,22 +221,6 @@ class CustomerLinkTests(unittest.TestCase):
         self.assertNotIn('class="copybtn"', html)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-    def test_no_password_configured_means_nothing_can_log_in(self):
-        with mock.patch.object(fleet, "ADMIN_PASSWORD", ""):
-            client = fleet.app.test_client()
-            self.assertEqual(client.post("/login", data={"password": ""}).status_code, 503)
-            self.assertEqual(client.post("/login", data={"password": "anything"}).status_code, 503)
-            self.assertEqual(client.get("/").status_code, 302)
-            self.assertIn(b"set-password", client.get("/login").data)
-
-    def test_a_short_password_is_refused_at_startup(self):
-        with mock.patch.dict(os.environ, {"FLEET_ADMIN_PASSWORD": "short"}):
-            self.assertEqual(fleet._load_admin_password(), "")
-
-
 class InstanceEnvironmentTests(unittest.TestCase):
     def test_every_instance_is_started_in_guest_mode_with_the_hash_not_the_password(self):
         env = instances.env_for("9b3f3dcc669448c2", 5001)
@@ -253,3 +248,6 @@ class InstanceEnvironmentTests(unittest.TestCase):
         with mock.patch.object(fleet, "ADMIN_PASSWORD", "another password entirely"):
             self.assertNotEqual(fleet._derive("fleet"), before)
 
+
+if __name__ == "__main__":
+    unittest.main()
