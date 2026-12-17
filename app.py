@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import secrets
+import subprocess
 import sys
 import tempfile
 import threading
@@ -41,6 +42,12 @@ import instances
 app = Flask(__name__, static_folder=None)
 log = logging.getLogger("fleet-manager")
 HERE = Path(__file__).resolve().parent
+#: Run via a scheduled task under pythonw.exe (no console), so without an explicit handler every log.info/
+#: log.exception call above went nowhere -- this is what let the reconcile-loop bug below run silently for days.
+_log_handler = logging.FileHandler(HERE / "fleet-manager.log", encoding="utf-8")
+_log_handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+log.addHandler(_log_handler)
+log.setLevel(logging.INFO)
 DEVICES_PATH = HERE / "devices.json"
 RELAY_HOST = os.environ.get("RELAY_HOST", "ledmatrix-relay.narberthfire.workers.dev")
 
@@ -302,6 +309,118 @@ def public_url(device: dict, template: str = None) -> str:
     return url if re.match(r"^https?://[^\s]+$", url) else ""
 
 
+# -- Giving a new device a public Cloudflare Tunnel URL automatically -----------------------------------------
+
+#: Same tunnel/domain/service already set up by hand for the first two devices (see ~/.cloudflared/config.yml):
+#: one cloudflared Windows service, one tunnel, one hostname per device under this domain. Override via env if the
+#: tunnel is ever recreated under a different name, or a second domain is added.
+TUNNEL_NAME = os.environ.get("FLEET_TUNNEL_NAME", "ledmatrix-remote")
+TUNNEL_DOMAIN = os.environ.get("FLEET_TUNNEL_DOMAIN", "brighter.stream")
+TUNNEL_CONFIG_PATH = Path(os.environ.get("FLEET_CLOUDFLARED_CONFIG") or (Path.home() / ".cloudflared" / "config.yml"))
+CLOUDFLARED_EXE = os.environ.get("FLEET_CLOUDFLARED_EXE", r"C:\Program Files (x86)\cloudflared\cloudflared.exe")
+CLOUDFLARED_SERVICE = os.environ.get("FLEET_CLOUDFLARED_SERVICE", "Cloudflared")
+
+
+#: Hidden-window flag for subprocess.run() below. Fleet Manager runs under pythonw.exe (no console of its own),
+#: so without this every call here used to flash a brand-new, briefly-visible console window on screen.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+#: device_id -> last time a Cloudflared restart was attempted for it, so a restart that keeps failing (e.g. the
+#: scheduled task lacking the privilege to restart a Windows service) retries at a slow backoff instead of either
+#: hammering the service every reconcile tick forever (each restart briefly drops every other device's tunnel
+#: too) or giving up silently after one try.
+_RESTART_BACKOFF_S = 60 * 60
+_last_restart_attempt: dict = {}
+
+
+def _hostname_for_device(device_id: str) -> str:
+    """A stable (not random) subdomain derived from the device's own ID, so retrying after a failure reuses the
+    exact same hostname instead of picking a fresh random one and orphaning the old DNS record/ingress line.
+    """
+    return hashlib.sha1(device_id.encode()).hexdigest()[:6] + "." + TUNNEL_DOMAIN
+
+
+def _add_tunnel_ingress(hostname: str, port: int) -> bool:
+    """Insert a new ingress rule just above the catch-all (`service: http_status:...`), or at the end if there
+    isn't one. Plain text, not a YAML library: the file is small and hand-written, written by this same function
+    from here on, and stays in the exact 2-space/4-space style the existing rules already use.
+
+    Idempotent: a hostname already present is left untouched (not duplicated). Returns whether the file actually
+    changed, so the caller only restarts the service when there's something new for it to pick up.
+    """
+    lines = TUNNEL_CONFIG_PATH.read_text(encoding="utf-8").splitlines(keepends=True)
+    if any(re.match(r"\s*-\s*hostname:\s*" + re.escape(hostname) + r"\s*$", line) for line in lines):
+        return False
+    entry = f"  - hostname: {hostname}\n    service: http://localhost:{port}\n"
+    for i, line in enumerate(lines):
+        if re.match(r"\s*-\s*service:\s*http_status:", line):
+            lines.insert(i, entry)
+            break
+    else:
+        lines.append(entry)
+    TUNNEL_CONFIG_PATH.write_text("".join(lines), encoding="utf-8")
+    return True
+
+
+def ensure_public_url(device: dict) -> dict:
+    """Give `device` a public Cloudflare Tunnel URL the first time it has a running instance and doesn't have one
+    yet: routes a hostname derived from its device ID to the tunnel, adds the matching ingress rule to
+    cloudflared's config.yml, and restarts the Cloudflared service to pick it up. Returns devices.json fields to
+    update (just "public_url"), same shape as instances.ensure().
+
+    Never overwrites an explicit public_url already on the device (see public_url()'s docstring -- that field is
+    also how you'd hand-pick a nicer hostname instead of the derived one).
+    """
+    if device.get("public_url") or not TUNNEL_DOMAIN:
+        return {}
+    port = _instance_port(device)
+    if not port:
+        return {}  # instance isn't provisioned/running yet; this just tries again on the next reconcile
+    device_id = device["device_id"]
+    hostname = _hostname_for_device(device_id)
+    subprocess.run([CLOUDFLARED_EXE, "tunnel", "route", "dns", TUNNEL_NAME, hostname],
+                   check=True, capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW)
+    ingress_changed = _add_tunnel_ingress(hostname, port)
+    last_attempt = _last_restart_attempt.get(device_id, 0)
+    if not ingress_changed and (time.time() - last_attempt) < _RESTART_BACKOFF_S:
+        return {}  # already tried restarting the service for this device recently; wait out the backoff
+    _last_restart_attempt[device_id] = time.time()
+    subprocess.run(["powershell", "-NoProfile", "-Command", f"Restart-Service -Name {CLOUDFLARED_SERVICE} -Force"],
+                   check=True, capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW)
+    log.info("gave %s a public URL: https://%s/", device_id, hostname)
+    return {"public_url": f"https://{hostname}/"}
+
+
+#: device_id -> the public_url last successfully pushed into that instance's remote-link plugin config, so a
+#: reconcile pass that finds nothing new doesn't re-POST (and re-save config.json) every 60 seconds forever.
+_pushed_remote_link_url = {}
+
+
+def _sync_remote_link_config(device: dict) -> None:
+    """Push the device's current public_url into its own instance's "remote-link" plugin (plugin-repos/
+    remote-link/ -- shows it as a QR code + short text), via that instance's own local web API, exactly the
+    way the plugin's own settings page would save it. Never touches devices.json or any other instance; each
+    instance only ever learns its own URL.
+    """
+    url = device.get("public_url") or ""
+    if not url or _pushed_remote_link_url.get(device["device_id"]) == url:
+        return
+    port = _instance_port(device)
+    if not port:
+        return
+    try:
+        r = requests.post(
+            f"http://127.0.0.1:{port}/api/v3/plugins/config",
+            json={"plugin_id": "remote-link", "config": {"public_url": url}},
+            timeout=10,
+        )
+        r.raise_for_status()
+    except requests.RequestException:
+        log.exception("could not push public_url to remote-link for %s", device["device_id"])
+        return
+    _pushed_remote_link_url[device["device_id"]] = url
+
+
 REMOVED_PATH = Path(__file__).resolve().parent / "removed_devices.json"
 
 
@@ -383,7 +502,10 @@ def reconcile() -> int:
     1. Devices registered on the relay that aren't in devices.json yet are added.
     2. Every device (but the hand-run primary one) gets its own LEDMatrix instance -- instances/<device_id>/ in the
        shared checkout -- provisioned if it doesn't exist and started if it isn't running (see instances.py).
-    3. devices.json gets that instance's web UI link, and the device's LAN address once it is known.
+    3. Every device without one yet gets a public Cloudflare Tunnel URL (see ensure_public_url()), and that URL is
+       kept pushed into its own instance's "remote-link" plugin config (see _sync_remote_link_config()), which
+       shows it as a QR code on the panel.
+    4. devices.json gets that instance's web UI link, and the device's LAN address once it is known.
     Idempotent and cheap when there is nothing to do, so it runs on every page load and every minute.
     """
     with _reconcile_lock:
@@ -396,6 +518,10 @@ def reconcile() -> int:
                 fields.update(instances.ensure(d))
             except Exception:
                 log.exception("could not provision/start the instance for %s", d.get("device_id"))
+            try:
+                fields.update(ensure_public_url({**d, **fields}))
+            except Exception:
+                log.exception("could not set up a public URL for %s", d.get("device_id"))
             if not d.get("lan_host"):
                 ip = _lan_ip(d)
                 if ip:
@@ -403,6 +529,10 @@ def reconcile() -> int:
             if fields:
                 d.update(fields)
                 changed = True
+            try:
+                _sync_remote_link_config(d)
+            except Exception:
+                log.exception("could not sync remote-link config for %s", d.get("device_id"))
         if changed:
             save_devices(devices)
         return len(new_devices)
@@ -531,6 +661,16 @@ code{background:#10141a;padding:1px 5px;border-radius:4px;font-size:12px}
       <span>{{ d.level }}</span>
     </label>
     <input type="submit" value="Set">
+  </form>
+
+  <form method="post" action="{{ url_for('reboot_device', device_id=d.device_id) }}" class="row">
+    <span style="color:#97a1b0;font-size:13px">Restart the panel itself (e.g. to watch the boot animation)</span>
+    <input type="submit" value="Reboot device">
+  </form>
+
+  <form method="post" action="{{ url_for('rotate_display', device_id=d.device_id) }}" class="row">
+    <span>Mounting: {{ 'upside-down' if d.rotate_180 else 'normal' }}</span>
+    <input type="submit" value="{{ 'Un-flip' if d.rotate_180 else 'Flip 180°' }}">
   </form>
 
   <form method="post" action="{{ url_for('update_firmware', device_id=d.device_id) }}" enctype="multipart/form-data" class="row">
@@ -702,11 +842,13 @@ def index():
         d["status"] = relay_status(d)
         d["msg"] = request.args.get(f"msg_{d['device_id']}", "")
         d["level"] = 8  # fallback if the device can't be reached for its real level
+        d["rotate_180"] = False
         if d["status"].get("device_connected"):
             try:
                 status = asyncio.run(_ctl_send(d, {"type": "get_status"}, timeout=5.0))
                 if status.get("ok") and "level" in status:
                     d["level"] = status["level"]
+                    d["rotate_180"] = bool(status.get("rotate180"))
             except Exception:
                 pass  # keep the fallback rather than failing the whole page
     return render_template_string(
@@ -719,7 +861,7 @@ def index():
         notice=request.args.get("notice", ""),
         removed=[{"device_id": i, "name": r.get("name", i), "removed_at": r.get("removed_at", "")}
                  for i, r in sorted(load_removed().items(), key=lambda kv: kv[1].get("removed_at", ""))
-                 if isinstance(r, dict)],
+                 if isinstance(r, dict) and not r.get("deleted")],
     )
 
 
@@ -834,7 +976,12 @@ def delete_removed_device(device_id):
                    f"folders removed; {failures[0][1]}). It is still listed under Removed devices: close anything "
                    f"using those folders and try again.")
             return redirect(url_for("index", notice=msg))
-        removed.pop(device_id)
+        # Keep the device_id itself in `removed` (never pop it) so discover_devices() keeps excluding it -- the
+        # relay registration and token are never touched, so without this the very next reconcile() would see it
+        # as "new" again and re-add it right back, undoing the whole point of removing it. Only the archives and
+        # the "show it in the Removed list" flag go away.
+        entry["deleted"] = True
+        removed[device_id] = entry
         save_removed(removed)
     count = f"{len(deleted)} saved folder{'s' if len(deleted) != 1 else ''}" if deleted else "no saved folders"
     msg = f"Permanently deleted {name} ({count}). The device itself was not touched."
@@ -851,6 +998,34 @@ def set_brightness(device_id):
     level = int(request.form.get("level", 8))
     ack = asyncio.run(_ctl_send(device, {"type": "set_brightness", "level": level}))
     return redirect(url_for("index", **{f"msg_{device_id}": f"Brightness: {ack}"}))
+
+
+@app.route("/device/<device_id>/reboot", methods=["POST"])
+@require_admin
+def reboot_device(device_id):
+    """Restart the ESP32 itself (not its LEDMatrix instance) -- e.g. to watch the boot animation again."""
+    device = find_device(device_id)
+    ack = asyncio.run(_ctl_send(device, {"type": "reboot"}, timeout=10.0))
+    return redirect(url_for("index", **{f"msg_{device_id}": f"Reboot: {ack}"}))
+
+
+@app.route("/device/<device_id>/rotate", methods=["POST"])
+@require_admin
+def rotate_display(device_id):
+    """Flip the panel 180 degrees (for a panel mounted upside-down).
+
+    Applied on the ESP32 itself (see display.h's rotate180_, applied in
+    show()/showRGB888()) rather than as a PC-side image transform, so it
+    covers everything the panel shows -- the boot animation and waiting
+    screen included, not just PC-streamed plugin content. Takes effect live,
+    no restart needed.
+    """
+    device = find_device(device_id)
+    status = asyncio.run(_ctl_send(device, {"type": "get_status"}, timeout=5.0))
+    now_flipped = not (isinstance(status, dict) and status.get("rotate180"))
+    ack = asyncio.run(_ctl_send(device, {"type": "set_rotation", "rotate180": now_flipped}))
+    state = "upside-down" if now_flipped else "normal"
+    return redirect(url_for("index", **{f"msg_{device_id}": f"Flip 180: now {state} ({ack})"}))
 
 
 @app.route("/device/<device_id>/update", methods=["POST"])

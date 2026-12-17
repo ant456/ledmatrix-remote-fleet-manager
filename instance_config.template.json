@@ -204,6 +204,14 @@
         "enabled": false,
         "display_duration": 10
     },
+    "remote-link": {
+        "enabled": true,
+        "public_url": "",
+        "code": "",
+        "label": "SCAN FOR SETTINGS",
+        "accent_color": [80, 170, 255],
+        "display_duration": 12
+    },
     "gift-greeting": {
         "enabled": false,
         "message": "Merry Christmas!",
